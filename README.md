@@ -11,7 +11,7 @@ open "dist/Silent Dictation.app"
 
 ## Global dictation
 
-Open **Dictation Settings** from the menu-bar waveform. Allow **Input Monitoring** for the shortcuts and **Accessibility** for insertion under Privacy & Security. macOS may ask you to relaunch after granting Input Monitoring. The first spoken hold requests microphone access. The app uses the system-selected input from Sound settings.
+Open **Dictation Settings** from the menu-bar waveform. Allow **Input Monitoring** for the shortcuts and **Accessibility** for insertion under Privacy & Security. If Silent Dictation is missing from the Input Monitoring list, click **+** and choose the app bundle you launched. Quit and reopen the app if macOS asks. The first spoken hold requests microphone access. The app uses the system-selected input from Sound settings.
 
 - **Spoken.** Focus a text field, hold **Fn**, wait for the recording indicator, speak, and release. The app inserts the local Whistle result when it can verify the original editor. Otherwise it opens a copyable transcript. This works without AirPods or Motion & Fitness permission.
 - **Silent.** Choose a modifier-only chord in Settings. The default is unassigned. Wear your AirPods, connect them, and grant **Motion & Fitness** access. Hold the chord while mouthing one short phrase, then release. Review or edit the suggestion and choose **Insert**, **Copy**, or **Cancel**. An empty editor means the model is still enrolling or abstained. Escape discards the take. A new Fn hold dismisses the silent review and starts spoken dictation. Silent capture and review use no microphone.

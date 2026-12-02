@@ -9,6 +9,7 @@ private let cardBorder = Color.white.opacity(0.10)
 struct WorkspaceView: View {
     @ObservedObject var session: Session
     @ObservedObject var ownership: CaptureOwnership
+    @ObservedObject var dictation: GlobalDictation
     @AppStorage("showLiveMotionSidebar") private var showLiveMotionSidebar = true
     @State private var editing = false
     @State private var keyMonitor: Any?
@@ -17,6 +18,10 @@ struct WorkspaceView: View {
         VStack(spacing: 0) {
             header
             Divider()
+            if let setup = shortcutSetup {
+                shortcutNotice(setup)
+                Divider()
+            }
             HStack(spacing: 0) {
                 sidebar
                 Divider()
@@ -85,6 +90,31 @@ struct WorkspaceView: View {
             return nil
         }
         return event
+    }
+
+    private var shortcutSetup: String? {
+        switch dictation.readiness {
+        case .permission: return "Allow Input Monitoring to use Fn in other apps."
+        case .unavailable: return "The keyboard monitor is unavailable. Check Input Monitoring in Dictation Settings."
+        case .ready:
+            return dictation.chord == .unassigned ? "Choose a shortcut to use silent dictation outside this workspace." : nil
+        case .paused:
+            return dictation.paused ? "Global dictation shortcuts are paused." : nil
+        }
+    }
+
+    private func shortcutNotice(_ text: String) -> some View {
+        HStack(spacing: 12) {
+            Label(text, systemImage: "keyboard")
+                .font(.callout)
+            Spacer()
+            if dictation.readiness == .permission {
+                Button("Request Input Monitoring", action: dictation.requestInputMonitoring)
+            }
+            SettingsLink { Text("Dictation Settings…") }
+        }
+        .padding(.horizontal, 22)
+        .padding(.vertical, 10)
     }
 
     private var header: some View {

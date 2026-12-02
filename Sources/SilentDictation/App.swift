@@ -42,7 +42,7 @@ private struct SilentDictationApp: App {
 
     var body: some Scene {
         Window("Silent Dictation", id: "workspace") {
-            WorkspaceView(session: session, ownership: session.ownership)
+            WorkspaceView(session: session, ownership: session.ownership, dictation: coordinator)
         }
         .defaultSize(width: 1060, height: 620)
 
@@ -100,11 +100,16 @@ private struct DictationSettings: View {
             SwiftUI.Section("Permissions and readiness") {
                 LabeledContent("Shortcuts", value: coordinator.readiness.rawValue)
                 LabeledContent("Microphone", value: coordinator.microphone)
+                LabeledContent("Accessibility", value: coordinator.accessibility ? "Allowed" : "Required for insertion")
                 LabeledContent("Transcription", value: coordinator.whistle)
                 LabeledContent("Motion", value: coordinator.motion.title)
                 HStack {
-                    Button("Request Input Monitoring", action: coordinator.requestInputMonitoring)
-                    Button("Request Accessibility", action: coordinator.requestAccessibility)
+                    if coordinator.readiness == .permission {
+                        Button("Request Input Monitoring", action: coordinator.requestInputMonitoring)
+                    }
+                    if !coordinator.accessibility {
+                        Button("Request Accessibility", action: coordinator.requestAccessibility)
+                    }
                     Button("Refresh", action: coordinator.refreshPermissions)
                 }
             }
