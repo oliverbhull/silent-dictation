@@ -1,6 +1,6 @@
 # Silent Dictation
 
-A standalone macOS 14+ prototype for recognizing a small vocabulary from AirPods motion. It keeps the dataset and models under `~/Library/Application Support/Silent Dictation/`.
+A standalone macOS 14+ app for local spoken dictation and a small, personal vocabulary of silently mouthed phrases. The workspace and personal learning data live under `~/Library/Application Support/Silent Dictation/`.
 
 ## Run
 
@@ -9,7 +9,27 @@ A standalone macOS 14+ prototype for recognizing a small vocabulary from AirPods
 open "dist/Silent Dictation.app"
 ```
 
-Wear your AirPods, connect them to the Mac, and select them as sound output. The app enables recording after it receives a live motion stream and shows the observed sample rate. Allow Motion & Fitness access if macOS asks. The first spoken take also needs microphone access. After granting it, press Space again when you are ready. Spoken takes use the Mac’s default input from Sound settings.
+## Global dictation
+
+Open **Dictation Settings** from the menu-bar waveform. Allow **Input Monitoring** for the shortcuts and **Accessibility** for insertion under Privacy & Security. macOS may ask you to relaunch after granting Input Monitoring. The first spoken hold requests microphone access. The app uses the system-selected input from Sound settings.
+
+- **Spoken.** Focus a text field, hold **Fn**, wait for the recording indicator, speak, and release. The app inserts the local Whistle result when it can verify the original editor. Otherwise it opens a copyable transcript. This works without AirPods or Motion & Fitness permission.
+- **Silent.** Choose a modifier-only chord in Settings. The default is unassigned. Wear your AirPods, connect them, and grant **Motion & Fitness** access. Hold the chord while mouthing one short phrase, then release. Review or edit the suggestion and choose **Insert**, **Copy**, or **Cancel**. An empty editor means the model is still enrolling or abstained. Escape discards the take. A new Fn hold dismisses the silent review and starts spoken dictation. Silent capture and review use no microphone.
+- **Pause.** The menu-bar entry works with the workspace window closed. Pause shortcuts before using Open Memo’s Fn shortcut. If Fn also opens Emoji & Symbols, switches input sources, or starts a macOS action, check the Globe key setting under System Settings → Keyboard.
+
+The original app, window, editable field, and selection must be available for automatic insertion. If you switch targets, use the preview’s **Copy** action. A paste whose completion could not be verified keeps the reviewed text in the preview.
+
+## Personal learning
+
+**Learn from my dictation** starts off. When enabled, eligible spoken takes save the original Whistle text and time-aligned AirPods motion as provisional examples. A reviewed silent **Insert**, **Copy**, or **Save example** confirms what you mouthed when **Learn from this take** is checked. Uncheck it if your edits change the words you mouthed.
+
+Start with two different phrases of up to eight words and 100 characters. Each needs two usable examples, including a confirmed silent take. For the most recent eligible spoken phrase, choose **Mouth it silently** in Settings, hold the configured silent chord while following the prompt, then choose **Save example**. Practice saves without inserting.
+
+The app keeps up to 240 examples for 90 days, pruned at launch and as examples are added. The private `Learning/` folder contains text, motion, timing, and models. The microphone WAV is temporary and editor details stay in memory. Turning learning off discards pending learning work and retains the fitted model for silent use. **Delete learning data** removes personal examples and models. The Workspace’s separate recordings remain available in **Local recordings**.
+
+## Workspace
+
+Wear your AirPods and select them as sound output if samples do not arrive. The workspace shows the observed sample rate and enables its recording controls after it receives live motion. Grant Motion & Fitness access for the workspace and microphone access for the spoken reference takes.
 
 The **Live motion** sidebar shows the last three seconds of rotation rate and user acceleration on the X, Y, and Z axes. The sidebar button in the header toggles it. The plots update whenever motion is streaming, including between takes.
 
@@ -30,3 +50,20 @@ The app uses the installed Memo Agent Python runtime and local `whistle.cact` we
 ```sh
 swift test -c release
 ```
+
+Use the packaged binary for local transcription:
+
+```sh
+"dist/Silent Dictation.app/Contents/MacOS/SilentDictation" --transcribe /path/to/16k-mono.wav
+```
+
+Run the motion probe through LaunchServices so macOS attributes Motion & Fitness access to the app bundle:
+
+```sh
+probe_output="$(mktemp)"
+open -n -W --stdout "$probe_output" "dist/Silent Dictation.app" --args --probe-motion
+cat "$probe_output"
+rm "$probe_output"
+```
+
+See [Verification and pilot notes](VERIFICATION.md) for what was exercised and how to compare future models.

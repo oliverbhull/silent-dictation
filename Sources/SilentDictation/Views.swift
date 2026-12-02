@@ -8,6 +8,7 @@ private let cardBorder = Color.white.opacity(0.10)
 @MainActor
 struct WorkspaceView: View {
     @ObservedObject var session: Session
+    @ObservedObject var ownership: CaptureOwnership
     @AppStorage("showLiveMotionSidebar") private var showLiveMotionSidebar = true
     @State private var editing = false
     @State private var keyMonitor: Any?
@@ -62,6 +63,7 @@ struct WorkspaceView: View {
             }
         }
         .onDisappear {
+            session.stop()
             if let keyMonitor {
                 NSEvent.removeMonitor(keyMonitor)
                 self.keyMonitor = nil
@@ -78,7 +80,7 @@ struct WorkspaceView: View {
             if !event.isARepeat && session.canRecord { session.toggleRecording() }
             return nil
         }
-        if event.keyCode == 53 && session.recordingAt != nil {
+        if event.keyCode == 53 && (session.recordingAt != nil || session.isRequestingMic) {
             session.cancelRecording()
             return nil
         }

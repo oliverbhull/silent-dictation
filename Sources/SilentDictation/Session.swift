@@ -82,12 +82,18 @@ final class Session: ObservableObject {
     @Published var section: Section = .collect
 
     let store: DatasetStore
-    private let feed = MotionFeed()
+    private let feed: MotionFeed
+    let ownership: CaptureOwnership
+    private var microphoneRequest: UUID?
+    private var workspaceVisible = false
     private var capture: Capture?
     private var autoStop: Timer?
     private var runtime: WhistleRuntime?
 
-    init(store: DatasetStore = DatasetStore()) {
+    init(store: DatasetStore = DatasetStore(), feed: MotionFeed = MotionFeed(),
+         ownership: CaptureOwnership? = nil) {
+        self.feed = feed
+        self.ownership = ownership ?? CaptureOwnership()
         self.store = store
         do {
             dataset = try store.load()
@@ -102,6 +108,10 @@ final class Session: ObservableObject {
     }
 
     func start() {
+        workspaceVisible = true
+        feed.onDiscontinuity = { [weak self] in
+            self?.cancelRecording("The AirPods motion source changed. Redo this take.")
+        }
         feed.onState = { [weak self] state in
             guard let self else { return }
             self.motion = state
@@ -110,9 +120,16 @@ final class Session: ObservableObject {
             }
         }
         feed.onSample = { [weak self] sample in self?.capture?.samples.append(sample) }
-        feed.start()
+        feed.setNeeded(.workspace, true)
+        motion = feed.state
         if runtime == nil { checkWhistle() }
         if currentModel?.usesLegacyClassifier == true { train() }
+    }
+
+    func stop() {
+        workspaceVisible = false
+        cancelRecording()
+        feed.setNeeded(.workspace, false)
     }
 
     func retryMotion() { feed.retry() }
@@ -175,7 +192,7 @@ final class Session: ObservableObject {
 
     var canRecord: Bool {
         if recordingAt != nil { return true }
-        guard let prompt, !isBusy, loadingError == nil, motion.rate != nil else { return false }
+        guard let prompt, ownership.active == nil, !isBusy, loadingError == nil, motion.rate != nil else { return false }
         return !prompt.usesMicrophone || whistleReady
     }
 
@@ -246,34 +263,39 @@ final class Session: ObservableObject {
 
     func toggleRecording() {
         if capture != nil { finishRecording(); return }
-        guard let prompt, canRecord else { return }
+        guard let prompt, canRecord, let id = ownership.acquire(.workspace) else { return }
         message = nil
         if prompt.usesMicrophone {
             switch AVCaptureDevice.authorizationStatus(for: .audio) {
-            case .authorized: beginRecording(prompt)
+            case .authorized: beginRecording(prompt, id: id)
             case .notDetermined:
+                microphoneRequest = id
                 isRequestingMic = true
                 Task {
                     let allowed = await AVCaptureDevice.requestAccess(for: .audio)
+                    guard microphoneRequest == id else { return }
+                    microphoneRequest = nil
+                    ownership.release(id)
                     isRequestingMic = false
                     guard allowed else {
                         message = Self.microphonePermissionMessage
                         return
                     }
-                    guard motion.rate != nil else { return }
+                    guard workspaceVisible, motion.rate != nil else { return }
                     message = "Microphone allowed. Press Space when you’re ready."
                 }
-            default: message = Self.microphonePermissionMessage
+            default:
+                ownership.release(id)
+                message = Self.microphonePermissionMessage
             }
         } else {
-            beginRecording(prompt)
+            beginRecording(prompt, id: id)
         }
     }
 
     private static let microphonePermissionMessage = "Allow Silent Dictation in System Settings → Privacy & Security → Microphone."
 
-    private func beginRecording(_ prompt: Prompt) {
-        let id = UUID()
+    private func beginRecording(_ prompt: Prompt, id: UUID) {
         let startedAt = Date()
         let uptime = ProcessInfo.processInfo.systemUptime
         do {
@@ -286,6 +308,7 @@ final class Session: ObservableObject {
                 Task { @MainActor in self?.finishRecording() }
             }
         } catch {
+            ownership.release(id)
             store.removeUncommittedFiles(id)
             message = error.localizedDescription
         }
@@ -298,10 +321,17 @@ final class Session: ObservableObject {
         autoStop?.invalidate()
         autoStop = nil
         previous?.recorder?.stop()
+        if let previous { ownership.release(previous.id) }
         return previous
     }
 
     func cancelRecording(_ reason: String = "Take canceled. Press Space when you’re ready to try again.") {
+        if let id = microphoneRequest {
+            microphoneRequest = nil
+            isRequestingMic = false
+            ownership.release(id)
+            message = reason
+        }
         guard let recording = endRecording() else { return }
         store.removeUncommittedFiles(recording.id)
         message = reason
