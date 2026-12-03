@@ -74,6 +74,7 @@ final class GlobalDictation: ObservableObject {
     @Published private(set) var motion: MotionState = .checking
     @Published private(set) var status = ""
     @Published private(set) var trainingActivity = ""
+    @Published private(set) var latestSilentSuggestion: String?
     private var latestSpokenTake: UUID?
     @Published private(set) var timings = ""
     @Published private(set) var draft: DictationDraft?
@@ -181,6 +182,16 @@ final class GlobalDictation: ObservableObject {
         learning.delete()
     }
 
+    var learnedPracticeWord: String? {
+        guard let side = services.motionStream()?.side,
+              let templates = learning.model?.vocabularies[side]?.templates else { return nil }
+        return templates.first(where: { $0.word == "hello" })?.word ?? templates.first?.word
+    }
+
+    func reconnectAirPods() {
+        feed.retry()
+    }
+
     func requestInputMonitoring() {
         _ = CGRequestListenEventAccess()
         configure()
@@ -242,6 +253,7 @@ final class GlobalDictation: ObservableObject {
             notify("Local Conomo is unavailable. Check Dictation Settings.", icon: "exclamationmark.circle")
             return
         }
+        if mode == .silent { latestSilentSuggestion = nil }
         let consent = learning.ticket
         let stream = mode == .silent || consent != nil ? services.motionStream() : nil
         if mode == .silent && stream == nil {
@@ -358,7 +370,8 @@ final class GlobalDictation: ObservableObject {
                 model?.recognize(window).joined(separator: " ") ?? ""
             }.value
             guard self.take?.id == id, take.phase == .decoding else { return }
-            let detail = suggestion.isEmpty ? "No words recognized. You can type what you mouthed."
+            latestSilentSuggestion = suggestion
+            let detail = suggestion.isEmpty ? "No words recognized. Edit the text before inserting it, or cancel and try again."
                 : "Review the words before inserting them."
             let draft = DictationDraft(id: id, title: "Silent dictation", text: suggestion, detail: detail,
                                        target: eligibleTarget(take), activation: take.activation)
@@ -417,7 +430,7 @@ final class GlobalDictation: ObservableObject {
                     return
                 }
                 guard !transcript.words.isEmpty else {
-                    updateTraining(take, "Dictation finished. The transcript had no word timing.")
+                    updateTraining(take, "Dictation finished. The app could not tell when each word was spoken, so it saved no examples.")
                     return
                 }
                 updateTraining(take, "Matching words to AirPods motion…")
@@ -434,11 +447,20 @@ final class GlobalDictation: ObservableObject {
                 }
                 if let capture {
                     learning.record(capture, ticket: take.consent)
-                    updateTraining(take, learning.captures.contains(where: { $0.id == id })
-                        ? "Saved \(capture.words.count) matched words."
-                        : "Could not save this example.")
+                    guard learning.captures.contains(where: { $0.id == id }) else {
+                        updateTraining(take, "Could not save this example.")
+                        return
+                    }
+                    let words = capture.words.prefix(5).map { "“\($0.word)”" }.joined(separator: ", ")
+                    let more = capture.words.count - min(capture.words.count, 5)
+                    if words.isEmpty {
+                        updateTraining(take, "Saved background motion. No words were saved. Try a short, clearly spoken take.")
+                    } else {
+                        let remaining = more > 0 ? " and \(more) more" : ""
+                        updateTraining(take, "Saved word examples for \(words)\(remaining).")
+                    }
                 } else {
-                    updateTraining(take, "Dictation finished. No word or background motion passed the training filters.")
+                    updateTraining(take, "Dictation finished. The app could not match words to clear motion. Try a short phrase while keeping your head still.")
                 }
             } catch {
                 guard self.take?.id == id, take.phase == .decoding else { return }

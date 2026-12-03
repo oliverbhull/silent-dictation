@@ -3,18 +3,21 @@ import SwiftUI
 struct TrainingExamplesView: View {
     @ObservedObject var coordinator: GlobalDictation
     @ObservedObject var learning: PersonalLearning
+    let openPractice: () -> Void
 
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Speech and AirPods motion")
+                    Text("Your dictation training")
                         .font(.largeTitle.weight(.semibold))
                         .accessibilityAddTraits(.isHeader)
                     Text("Open a dictation to see which words were paired with AirPods motion.")
                         .foregroundStyle(.secondary)
                 }
                 VStack(alignment: .leading, spacing: 9) {
+                    LearningProgress(learning: learning)
+                    Button("Try silent dictation", action: openPractice)
                     Toggle("Learn from my dictation", isOn: Binding(
                         get: { learning.enabled }, set: coordinator.setLearning
                     ))
@@ -47,7 +50,7 @@ struct TrainingExamplesView: View {
                         "No captured examples", systemImage: "waveform",
                         description: Text(learning.enabled
                             ? "Dictate aloud with AirPods connected to collect your first example."
-                            : "Turn on Learn from my dictation in Settings, then dictate aloud with AirPods connected.")
+                            : "Turn on Learn from my dictation above, then dictate aloud with AirPods connected.")
                     )
                 }
                 ForEach(learning.captures.reversed(), id: \.id) { capture in

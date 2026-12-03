@@ -148,7 +148,10 @@ private struct MainView: View {
             .padding(.vertical, 10)
             Divider()
             switch page {
-            case .dictation: dictation
+            case .dictation:
+                DictationWalkthrough(coordinator: coordinator, learning: coordinator.learning, sample: $sample) {
+                    page = .settings
+                }
             case .training:
                 HStack(spacing: 8) {
                     Button("Captured examples") { showGuidedTraining = false }
@@ -163,7 +166,9 @@ private struct MainView: View {
                 if showGuidedTraining {
                     WorkspaceView(session: session, ownership: ownership)
                 } else {
-                    TrainingExamplesView(coordinator: coordinator, learning: coordinator.learning)
+                    TrainingExamplesView(coordinator: coordinator, learning: coordinator.learning) {
+                        page = .dictation
+                    }
                 }
             case .settings:
                 DictationSettings(coordinator: coordinator, learning: coordinator.learning)
@@ -175,48 +180,7 @@ private struct MainView: View {
         }
     }
 
-    private var dictation: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                Text("Dictation").font(.largeTitle.weight(.semibold))
-                    .accessibilityAddTraits(.isHeader)
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Spoken dictation").font(.headline)
-                    Text("Focus a text field in any app. Hold Fn while you speak, then release to paste the transcript.")
-                        .foregroundStyle(.secondary)
-                }
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Silent dictation").font(.headline)
-                    if coordinator.chord == .unassigned {
-                        Text("Choose a silent shortcut in Settings. Wear your AirPods, hold the shortcut, and silently mouth words you normally dictate.")
-                    } else {
-                        Text("Wear your AirPods and hold \(coordinator.chord.rawValue) while you silently mouth words you normally dictate. Release to review it.")
-                    }
-                }
-                .foregroundStyle(.primary)
-                Divider()
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Test dictation").font(.headline)
-                    TextEditor(text: $sample)
-                        .font(.body)
-                        .scrollContentBackground(.hidden)
-                        .padding(5)
-                        .frame(minHeight: 95)
-                        .overlay(Rectangle().strokeBorder(Color.primary.opacity(0.22)))
-                        .accessibilityLabel("Test dictation")
-                }
-                if coordinator.readiness != .ready || !coordinator.accessibility || coordinator.conomo == "Local Conomo unavailable" {
-                    HStack {
-                        Text(coordinator.readinessDescription).foregroundStyle(.secondary)
-                        Button("Open Settings") { page = .settings }
-                    }
-                }
-            }
-            .frame(maxWidth: 610, alignment: .leading)
-            .padding(28)
-            .frame(maxWidth: .infinity)
-        }
-    }
+
 }
 
 private final class AppLifecycle: NSObject, NSApplicationDelegate {
@@ -286,7 +250,7 @@ private struct DictationSettings: View {
             }
             SwiftUI.Section("Personal learning") {
                 Toggle("Learn from my dictation", isOn: Binding(get: { learning.enabled }, set: coordinator.setLearning))
-                Text("Automatic enrollment is paused because Conomo does not provide word timing.")
+                Text("When you dictate aloud with AirPods connected, the app saves words alongside the matching motion on this Mac.")
                     .foregroundStyle(.secondary)
                 LabeledContent("Stored word examples", value: "\(learning.count)")
                 LabeledContent("Learned words", value: "\(learning.model?.wordCount ?? 0)")

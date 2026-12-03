@@ -219,7 +219,7 @@ final class PersonalLearning: ObservableObject {
                 Result {
                     guard let next = WordRecognizer.fit(captures) else { return nil as WordRecognizer? }
                     if let evaluation = try store.evaluation(), !evaluation.admits(next, over: previous) {
-                        throw PrototypeError.message("Kept the previous model after silent evaluation.")
+                        throw PrototypeError.message("The new examples did not improve the recognition check. Your previous learning is still active.")
                     }
                     return next
                 }
@@ -233,9 +233,9 @@ final class PersonalLearning: ObservableObject {
                 if let next = try fit.get() {
                     try store.saveModel(next)
                     self.model = next
-                    self.status = "Word model updated."
+                    self.status = "Silent dictation updated."
                 } else {
-                    self.status = "Learning words from repeated dictation."
+                    self.status = "More examples needed. Say the same word clearly in separate holds."
                 }
             } catch {
                 self.status = error.localizedDescription

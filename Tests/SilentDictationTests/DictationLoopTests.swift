@@ -217,7 +217,7 @@ final class DictationLoopTests: XCTestCase {
         audio.ready?(audio.bounds.first)
         rig.up(.spoken)
         await waitUntil { rig.learning.count == 2 }
-        XCTAssertEqual(rig.controller.trainingActivity, "Saved 2 matched words.")
+        XCTAssertEqual(rig.controller.trainingActivity, "Saved word examples for “ready”, “go”.")
         XCTAssertEqual(rig.windows.first?.0, audio.bounds.first)
         XCTAssertEqual(rig.windows.first?.1, audio.bounds.last)
         XCTAssertEqual(rig.decodeCalls, 1)
@@ -312,6 +312,7 @@ final class DictationLoopTests: XCTestCase {
         let draft = try XCTUnwrap(rig.controller.draft)
         XCTAssertEqual(draft.id, id)
         XCTAssertEqual(draft.text, "")
+        XCTAssertEqual(rig.controller.latestSilentSuggestion, "")
         draft.text = "  Edited 🦉 e\u{0301}\n"
         draft.hasComposition = { true }
         rig.controller.confirmDraft(.insert)
@@ -376,11 +377,14 @@ final class DictationLoopTests: XCTestCase {
         XCTAssertEqual(try rig.store.loadCaptures().count, 3)
         let reopened = PersonalLearning(workspace: DatasetStore(folder: rig.folder), defaults: rig.defaults)
         XCTAssertEqual(reopened.model?.wordCount, 1)
+        XCTAssertEqual(rig.controller.learnedPracticeWord, "invoice")
+        XCTAssertEqual(rig.learning.status, "Silent dictation updated.")
 
         rig.down(.silent, at: hostSeconds() - 0.65)
         rig.up(.silent)
         await waitUntil { rig.controller.draft != nil }
         XCTAssertEqual(rig.controller.draft?.text, "invoice")
+        XCTAssertEqual(rig.controller.latestSilentSuggestion, "invoice")
         XCTAssertEqual(rig.audioStarts, 3)
     }
 
