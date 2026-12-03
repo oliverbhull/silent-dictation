@@ -138,11 +138,11 @@ struct LearningStore {
 final class PersonalLearning: ObservableObject {
     @Published private(set) var enabled: Bool
     @Published private(set) var model: WordRecognizer?
-    @Published private(set) var count = 0
+    var count: Int { captures.reduce(0) { $0 + $1.words.count } }
     @Published private(set) var status = ""
     private var consent = UUID()
     private var revision = UUID()
-    private var captures = [WordCapture]()
+    @Published private(set) var captures = [WordCapture]()
     private var pendingFit: Task<Void, Never>?
     private var fitting = false
     private let store: LearningStore
@@ -154,7 +154,6 @@ final class PersonalLearning: ObservableObject {
         enabled = defaults.bool(forKey: "learnFromDictation")
         do {
             captures = try store.loadCaptures()
-            count = captures.reduce(0) { $0 + $1.words.count }
             let retained = Set(captures.map(\.id))
             model = try store.loadModel(retained: retained)
             if enabled, model?.trainedOn != retained, !captures.isEmpty { scheduleFit() }
@@ -182,7 +181,6 @@ final class PersonalLearning: ObservableObject {
             captures.append(capture)
             captures.sort { $0.date == $1.date ? $0.id.uuidString < $1.id.uuidString : $0.date < $1.date }
             captures = try store.prune(captures)
-            count = captures.reduce(0) { $0 + $1.words.count }
             if let model, Date().timeIntervalSince(model.oldestCapture) > LearningStore.lifetime {
                 self.model = nil
                 try store.removeModel()
@@ -201,7 +199,6 @@ final class PersonalLearning: ObservableObject {
         pendingFit?.cancel()
         model = nil
         captures = []
-        count = 0
         do { try store.delete(); status = "Personal learning data deleted." }
         catch { status = "Could not delete personal learning data." }
     }

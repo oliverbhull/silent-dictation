@@ -5,7 +5,7 @@ struct TimedWord: Decodable {
     let word: String
     let start: Double
     let end: Double
-    let probability: Double
+    let probability: Double?
 }
 
 struct DictationTranscript {
@@ -55,19 +55,41 @@ struct ConomoRuntime {
         try dictation(audio, job: ConomoJob()).text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    func dictation(_ audio: URL, job: ConomoJob) throws -> DictationTranscript {
-        guard let text = try run(audio: audio, job: job) else {
+    func dictation(_ audio: URL, timed: Bool = false, job: ConomoJob) throws -> DictationTranscript {
+        if timed {
+            // Older or overridden workers can still deliver text if timing fails.
+            if let reply = try? run(audio: audio, job: job, timed: true) {
+                try job.checkCancellation()
+                return DictationTranscript(text: reply.processedText, words: reply.words ?? [])
+            }
+            try job.checkCancellation()
+        }
+        guard let reply = try run(audio: audio, job: job) else {
             throw PrototypeError.message("Conomo returned no transcript.")
         }
-        return DictationTranscript(text: text)
+        return DictationTranscript(text: reply.processedText, words: reply.words ?? [])
     }
 
-    private struct Reply: Decodable { let processedText: String }
+    private struct Reply: Decodable {
+        let processedText: String
+        let words: [TimedWord]?
+    }
 
-    private func run(audio: URL?, job: ConomoJob) throws -> String? {
+    private func run(audio: URL?, job: ConomoJob, timed: Bool = false) throws -> Reply? {
         let process = Process()
         process.executableURL = worker
         process.arguments = ["--worker"]
+        if timed, let audio {
+            let runtime = worker.deletingLastPathComponent()
+            let python = runtime.appendingPathComponent("device-runtime/bin/python3.12")
+            let script = Bundle.main.url(forResource: "conomo_timing", withExtension: "py")
+                ?? Bundle.module.url(forResource: "conomo_timing", withExtension: "py")
+            guard FileManager.default.isExecutableFile(atPath: python.path), let script else {
+                throw PrototypeError.message("Local Conomo timing runtime is unavailable.")
+            }
+            process.executableURL = python
+            process.arguments = ["-E", "-s", "-B", script.path, runtime.path, model.path, audio.path]
+        }
         var environment = ProcessInfo.processInfo.environment
         environment["CONOMO_MODEL_DIR"] = model.path
         process.environment = environment
@@ -80,7 +102,12 @@ struct ConomoRuntime {
         defer { try? FileManager.default.removeItem(at: requests) }
         let path = requests.appendingPathComponent("requests.jsonl")
         FileManager.default.createFile(atPath: path.path, contents: nil, attributes: [.posixPermissions: 0o600])
-        let duration = try audio.map { try Self.writeRequests(for: $0, to: path, job: job) } ?? 0
+        let duration: Double
+        if timed {
+            duration = 12.1
+        } else {
+            duration = try audio.map { try Self.writeRequests(for: $0, to: path, job: job) } ?? 0
+        }
         let input = try FileHandle(forReadingFrom: path)
         defer { try? input.close() }
         process.standardInput = input
@@ -103,7 +130,7 @@ struct ConomoRuntime {
             if audio == nil, lines.contains("READY") { return nil }
             if let final = lines.last(where: { $0.hasPrefix("FINAL:") }) {
                 let payload = Data(final.dropFirst("FINAL:".count).utf8)
-                return try JSONDecoder().decode(Reply.self, from: payload).processedText
+                return try JSONDecoder().decode(Reply.self, from: payload)
             }
         }
         let detail = lines.last.map(String.init) ?? "Process exited with status \(process.terminationStatus)."
@@ -396,11 +423,11 @@ final class ConomoJob: @unchecked Sendable {
     }
 }
 
-func transcribeDictation(_ url: URL, timed _: Bool) async throws -> DictationTranscript {
+func transcribeDictation(_ url: URL, timed: Bool) async throws -> DictationTranscript {
     let job = ConomoJob()
     return try await withTaskCancellationHandler {
         try await Task.detached(priority: .userInitiated) {
-            try ConomoRuntime.installed().dictation(url, job: job)
+            try ConomoRuntime.installed().dictation(url, timed: timed, job: job)
         }.value
     } onCancel: {
         job.cancel()

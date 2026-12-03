@@ -40,11 +40,22 @@ enum Entry {
         let arguments = CommandLine.arguments
         if arguments.contains("--probe-motion") {
             runMotionProbe()
-        } else if let index = arguments.firstIndex(of: "--transcribe"),
+        } else if let index = arguments.firstIndex(where: { $0 == "--transcribe" || $0 == "--transcribe-timed" }),
                   arguments.indices.contains(index + 1) {
             do {
                 let runtime = try ConomoRuntime.installed()
-                print(try runtime.transcribe(URL(fileURLWithPath: arguments[index + 1])))
+                let audio = URL(fileURLWithPath: arguments[index + 1])
+                if arguments[index] == "--transcribe-timed" {
+                    let transcript = try runtime.dictation(audio, timed: true, job: ConomoJob())
+                    guard !transcript.words.isEmpty else {
+                        throw PrototypeError.message("Conomo returned no word timing.")
+                    }
+                    for word in transcript.words {
+                        print(String(format: "%.3f–%.3f %@", word.start, word.end, word.word))
+                    }
+                } else {
+                    print(try runtime.transcribe(audio))
+                }
             } catch {
                 fputs("\(error.localizedDescription)\n", stderr)
                 exit(1)
@@ -103,6 +114,7 @@ private struct MainView: View {
     @ObservedObject var coordinator: GlobalDictation
     @ObservedObject private var ownership: CaptureOwnership
     @State private var page = Page.dictation
+    @State private var showGuidedTraining = false
     @State private var sample = ""
 
     init(session: Session, coordinator: GlobalDictation) {
@@ -137,7 +149,22 @@ private struct MainView: View {
             Divider()
             switch page {
             case .dictation: dictation
-            case .training: WorkspaceView(session: session, ownership: ownership)
+            case .training:
+                HStack(spacing: 8) {
+                    Button("Captured examples") { showGuidedTraining = false }
+                        .disabled(!showGuidedTraining || ownership.owner == .workspace)
+                    Button("Guided practice") { showGuidedTraining = true }
+                        .disabled(showGuidedTraining)
+                    Spacer()
+                }
+                .padding(.horizontal, 22)
+                .padding(.vertical, 10)
+                Divider()
+                if showGuidedTraining {
+                    WorkspaceView(session: session, ownership: ownership)
+                } else {
+                    TrainingExamplesView(coordinator: coordinator, learning: coordinator.learning)
+                }
             case .settings:
                 DictationSettings(coordinator: coordinator, learning: coordinator.learning)
             }
