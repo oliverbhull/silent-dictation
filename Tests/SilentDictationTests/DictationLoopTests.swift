@@ -4,6 +4,27 @@ import XCTest
 @testable import SilentDictation
 
 final class DictationLoopTests: XCTestCase {
+    func testSavedWordMotionTimingAndLegacyCaptureDecoding() throws {
+        let capture = trainingCapture()
+        let encoded = try JSONEncoder().encode(capture)
+        let decoded = try JSONDecoder().decode(WordCapture.self, from: encoded)
+        XCTAssertEqual(try XCTUnwrap(decoded.duration), 1.28, accuracy: 0.0001)
+        let second = try XCTUnwrap(decoded.words.last)
+        XCTAssertEqual(second.word, "invoice")
+        XCTAssertEqual(try XCTUnwrap(second.motionStart), 0.62, accuracy: 0.0001)
+        XCTAssertEqual(second.feature.duration, 0.48, accuracy: 0.0001)
+
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        legacy.removeValue(forKey: "duration")
+        legacy["words"] = try XCTUnwrap(legacy["words"] as? [[String: Any]]).map { example in
+            example.filter { $0.key != "motionStart" }
+        }
+        let old = try JSONDecoder().decode(WordCapture.self, from: JSONSerialization.data(withJSONObject: legacy))
+        XCTAssertNil(old.duration)
+        XCTAssertNil(old.words.last?.motionStart)
+        XCTAssertEqual(old.words.last?.feature.values, second.feature.values)
+    }
+
     func testPhysicalHoldEdgesIgnoreRepeatOverlapAndAlreadyHeldKeysOnWake() {
         var edges = HoldEdges(keys: .init(fn: true), chord: .controlOption)
         XCTAssertNil(edges.sample(.init(fn: true)))
@@ -182,7 +203,7 @@ final class DictationLoopTests: XCTestCase {
         rig.controller.setLearning(true)
         rig.raw = "  Ready to go.\n"
         rig.timedWords = [
-            .init(word: "Ready", start: 0.04, end: 0.20, probability: 0.95),
+            .init(word: "Ready", start: 0.04, end: 0.20, probability: nil),
             .init(word: "to", start: 0.20, end: 0.28, probability: 0.40),
             .init(word: "go.", start: 0.28, end: 0.42, probability: 0.95)
         ]
@@ -196,6 +217,7 @@ final class DictationLoopTests: XCTestCase {
         audio.ready?(audio.bounds.first)
         rig.up(.spoken)
         await waitUntil { rig.learning.count == 2 }
+        XCTAssertEqual(rig.controller.trainingActivity, "Saved word examples for “ready”, “go”.")
         XCTAssertEqual(rig.windows.first?.0, audio.bounds.first)
         XCTAssertEqual(rig.windows.first?.1, audio.bounds.last)
         XCTAssertEqual(rig.decodeCalls, 1)
@@ -207,6 +229,24 @@ final class DictationLoopTests: XCTestCase {
         XCTAssertEqual(captures.first?.words.map(\.word), ["ready", "go"])
         XCTAssertEqual(rig.timedRequests, [true])
         XCTAssertFalse(FileManager.default.fileExists(atPath: audio.url.deletingLastPathComponent().path))
+    }
+
+    @MainActor
+    func testLongSpokenHoldStillPastesAndExplainsWhyItWasSkippedForTraining() async throws {
+        let rig = try Rig()
+        defer { rig.clean() }
+        rig.controller.setLearning(true)
+        let start = hostSeconds() - 20
+        rig.down(.spoken, at: start)
+        let audio = try XCTUnwrap(rig.audio)
+        audio.bounds = AudioBounds(first: start + 0.1, last: start + 19, continuous: true)
+        audio.ready?(audio.bounds.first)
+        rig.up(.spoken)
+        await waitUntil { rig.inserted == [rig.raw] }
+        XCTAssertEqual(rig.controller.trainingActivity,
+                       "Dictation finished. Training accepts spoken holds up to 12 seconds.")
+        XCTAssertEqual(rig.learning.count, 0)
+        XCTAssertEqual(rig.timedRequests, [false])
     }
 
     @MainActor
@@ -272,6 +312,7 @@ final class DictationLoopTests: XCTestCase {
         let draft = try XCTUnwrap(rig.controller.draft)
         XCTAssertEqual(draft.id, id)
         XCTAssertEqual(draft.text, "")
+        XCTAssertEqual(rig.controller.latestSilentSuggestion, "")
         draft.text = "  Edited 🦉 e\u{0301}\n"
         draft.hasComposition = { true }
         rig.controller.confirmDraft(.insert)
@@ -336,11 +377,14 @@ final class DictationLoopTests: XCTestCase {
         XCTAssertEqual(try rig.store.loadCaptures().count, 3)
         let reopened = PersonalLearning(workspace: DatasetStore(folder: rig.folder), defaults: rig.defaults)
         XCTAssertEqual(reopened.model?.wordCount, 1)
+        XCTAssertEqual(rig.controller.learnedPracticeWord, "invoice")
+        XCTAssertEqual(rig.learning.status, "Silent dictation updated.")
 
         rig.down(.silent, at: hostSeconds() - 0.65)
         rig.up(.silent)
         await waitUntil { rig.controller.draft != nil }
         XCTAssertEqual(rig.controller.draft?.text, "invoice")
+        XCTAssertEqual(rig.controller.latestSilentSuggestion, "invoice")
         XCTAssertEqual(rig.audioStarts, 3)
     }
 

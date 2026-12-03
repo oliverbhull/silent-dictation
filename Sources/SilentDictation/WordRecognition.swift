@@ -4,6 +4,7 @@ struct WordCapture: Codable {
     struct Example: Codable {
         let word: String
         let feature: WordMotionFeature
+        var motionStart: Double? = nil
     }
 
     let id: UUID
@@ -11,6 +12,7 @@ struct WordCapture: Codable {
     let side: Int
     let words: [Example]
     let background: [WordMotionFeature]
+    var duration: Double? = nil
 
     static func collect(id: UUID, date: Date, window: MotionWindow, words: [TimedWord]) -> Self? {
         let motion = WordMotion(window)
@@ -22,19 +24,21 @@ struct WordCapture: Codable {
         }.sorted { $0.start < $1.start }
         guard !timed.isEmpty else { return nil }
         let examples = timed.compactMap { word -> Example? in
-            guard word.probability.isFinite, word.probability >= 0.70,
+            let motionStart = max(0, word.start - 0.05)
+            guard word.probability.map({ $0.isFinite && $0 >= 0.70 }) ?? true,
                   let label = normalized(word.word),
-                  let feature = motion.feature(from: max(window.start, window.start + word.start - 0.05),
+                  let feature = motion.feature(from: window.start + motionStart,
                                                to: min(window.end, window.start + word.end + 0.03))
             else { return nil }
-            return Example(word: label, feature: feature)
+            return Example(word: label, feature: feature, motionStart: motionStart)
         }
         let background = stride(from: 0.0, to: max(0, duration - 0.32), by: 0.28).compactMap { offset in
             guard !timed.contains(where: { $0.start - 0.08 < offset + 0.32 && $0.end + 0.08 > offset }) else { return nil as WordMotionFeature? }
             return motion.feature(from: window.start + offset, to: window.start + offset + 0.32)
         }
         guard !examples.isEmpty || !background.isEmpty else { return nil }
-        return Self(id: id, date: date, side: motion.side, words: examples, background: Array(background.prefix(8)))
+        return Self(id: id, date: date, side: motion.side, words: examples,
+                    background: Array(background.prefix(8)), duration: duration)
     }
 
     static func normalized(_ token: String) -> String? {

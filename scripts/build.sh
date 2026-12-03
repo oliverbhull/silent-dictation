@@ -8,6 +8,7 @@ app="$PWD/dist/Silent Dictation.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 755 "$bin" "$app/Contents/MacOS/SilentDictation"
 install -m 644 Resources/Info.plist "$app/Contents/Info.plist"
+install -m 644 Sources/SilentDictation/Resources/conomo_timing.py "$app/Contents/Resources/conomo_timing.py"
 
 signing_identity="${SILENT_DICTATION_SIGNING_IDENTITY:-}"
 if [[ -z "$signing_identity" ]]; then

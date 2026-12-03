@@ -5,7 +5,7 @@ let package = Package(
     name: "SilentDictation",
     platforms: [.macOS(.v14)],
     targets: [
-        .executableTarget(name: "SilentDictation"),
+        .executableTarget(name: "SilentDictation", resources: [.copy("Resources/conomo_timing.py")]),
         .testTarget(name: "SilentDictationTests", dependencies: ["SilentDictation"])
     ]
 )

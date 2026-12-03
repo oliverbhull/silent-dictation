@@ -73,6 +73,9 @@ final class GlobalDictation: ObservableObject {
     @Published private(set) var readiness: ShortcutMonitor.Readiness = .paused
     @Published private(set) var motion: MotionState = .checking
     @Published private(set) var status = ""
+    @Published private(set) var trainingActivity = ""
+    @Published private(set) var latestSilentSuggestion: String?
+    private var latestSpokenTake: UUID?
     @Published private(set) var timings = ""
     @Published private(set) var draft: DictationDraft?
     @Published private(set) var conomo = ""
@@ -179,6 +182,16 @@ final class GlobalDictation: ObservableObject {
         learning.delete()
     }
 
+    var learnedPracticeWord: String? {
+        guard let side = services.motionStream()?.side,
+              let templates = learning.model?.vocabularies[side]?.templates else { return nil }
+        return templates.first(where: { $0.word == "hello" })?.word ?? templates.first?.word
+    }
+
+    func reconnectAirPods() {
+        feed.retry()
+    }
+
     func requestInputMonitoring() {
         _ = CGRequestListenEventAccess()
         configure()
@@ -235,9 +248,12 @@ final class GlobalDictation: ObservableObject {
             cancelDraft()
         }
         if mode == .spoken && !services.conomoAvailable() {
+            latestSpokenTake = nil
+            trainingActivity = "Dictation could not start. Local Conomo is unavailable."
             notify("Local Conomo is unavailable. Check Dictation Settings.", icon: "exclamationmark.circle")
             return
         }
+        if mode == .silent { latestSilentSuggestion = nil }
         let consent = learning.ticket
         let stream = mode == .silent || consent != nil ? services.motionStream() : nil
         if mode == .silent && stream == nil {
@@ -249,6 +265,10 @@ final class GlobalDictation: ObservableObject {
         let take = Take(id: id, mode: mode, started: time, target: target,
                         activation: activation, consent: consent, stream: stream)
         self.take = take
+        if mode == .spoken {
+            latestSpokenTake = id
+            trainingActivity = "Starting microphone…"
+        }
         let duration = mode == .spoken ? TimestampedMicrophone.maximumDuration : 12
         take.deadline = Task { [weak self] in
             try? await Task.sleep(for: .seconds(max(0, duration - (hostSeconds() - time))))
@@ -299,6 +319,7 @@ final class GlobalDictation: ObservableObject {
                 take.phase = .recording
                 self.notificationID = UUID()
                 self.status = "Recording"
+                self.updateTraining(take, "Recording. Release Fn to finish.")
                 self.panels?.showWaveform { [weak audio] in audio?.inputLevel ?? 0 }
             }, failed: { [weak self] error in
                 guard let self, let take = self.take, take.id == id, take.phase == .starting else { return }
@@ -349,7 +370,8 @@ final class GlobalDictation: ObservableObject {
                 model?.recognize(window).joined(separator: " ") ?? ""
             }.value
             guard self.take?.id == id, take.phase == .decoding else { return }
-            let detail = suggestion.isEmpty ? "No words recognized. You can type what you mouthed."
+            latestSilentSuggestion = suggestion
+            let detail = suggestion.isEmpty ? "No words recognized. Edit the text before inserting it, or cancel and try again."
                 : "Review the words before inserting them."
             let draft = DictationDraft(id: id, title: "Silent dictation", text: suggestion, detail: detail,
                                        target: eligibleTarget(take), activation: take.activation)
@@ -365,7 +387,9 @@ final class GlobalDictation: ObservableObject {
         let id = take.id
         let transcribe = services.transcribe
         let readMotion = services.motionWindow
-        let stream = bounds.continuous && learning.permits(take.consent) ? take.stream : nil
+        let eligibleDuration = (0.12...12.1).contains(bounds.last - bounds.first)
+        let stream = bounds.continuous && eligibleDuration && learning.permits(take.consent) ? take.stream : nil
+        updateTraining(take, "Transcribing…")
         let task = Task { [weak self] in
             // Capture the matching window while audio decodes. Text delivery never waits for motion.
             async let paired = Self.pair(stream, start: bounds.first, end: bounds.last, read: readMotion)
@@ -387,13 +411,29 @@ final class GlobalDictation: ObservableObject {
                                         detail: "Automatic paste was unavailable. Copy the transcript to paste it yourself."))
                 }
                 let window = await paired
-                guard learning.permits(take.consent) else { return }
-                guard let window, !transcript.words.isEmpty else {
-                    if self.take == nil {
-                        status = window == nil ? "No matching AirPods motion." : "Word timing unavailable."
-                    }
+                guard learning.permits(take.consent) else {
+                    updateTraining(take, "Dictation finished. Learning was off or changed during this hold.")
                     return
                 }
+                guard eligibleDuration else {
+                    updateTraining(take, "Dictation finished. Training accepts spoken holds up to 12 seconds.")
+                    return
+                }
+                guard bounds.continuous else {
+                    updateTraining(take, "Dictation finished. The microphone stream was interrupted.")
+                    return
+                }
+                guard let window else {
+                    updateTraining(take, take.stream == nil
+                        ? "Dictation finished. AirPods motion was unavailable when recording began."
+                        : "Dictation finished. No continuous AirPods motion matched this recording.")
+                    return
+                }
+                guard !transcript.words.isEmpty else {
+                    updateTraining(take, "Dictation finished. The app could not tell when each word was spoken, so it saved no examples.")
+                    return
+                }
+                updateTraining(take, "Matching words to AirPods motion…")
                 if self.take == nil {
                     timings += String(format: " · motion delivery %.0f ms", window.deliveryDelay * 1_000)
                 }
@@ -401,7 +441,27 @@ final class GlobalDictation: ObservableObject {
                 let capture = await Task.detached(priority: .utility) {
                     WordCapture.collect(id: id, date: date, window: window, words: transcript.words)
                 }.value
-                if let capture { learning.record(capture, ticket: take.consent) }
+                guard learning.permits(take.consent) else {
+                    updateTraining(take, "Learning changed before the example was saved.")
+                    return
+                }
+                if let capture {
+                    learning.record(capture, ticket: take.consent)
+                    guard learning.captures.contains(where: { $0.id == id }) else {
+                        updateTraining(take, "Could not save this example.")
+                        return
+                    }
+                    let words = capture.words.prefix(5).map { "“\($0.word)”" }.joined(separator: ", ")
+                    let more = capture.words.count - min(capture.words.count, 5)
+                    if words.isEmpty {
+                        updateTraining(take, "Saved background motion. No words were saved. Try a short, clearly spoken take.")
+                    } else {
+                        let remaining = more > 0 ? " and \(more) more" : ""
+                        updateTraining(take, "Saved word examples for \(words)\(remaining).")
+                    }
+                } else {
+                    updateTraining(take, "Dictation finished. The app could not match words to clear motion. Try a short phrase while keeping your head still.")
+                }
             } catch {
                 guard self.take?.id == id, take.phase == .decoding else { return }
                 fail(take, error.localizedDescription)
@@ -473,6 +533,7 @@ final class GlobalDictation: ObservableObject {
         panels?.hideIndicator()
         guard let take, take.phase != .canceled else { return }
         let wasStopping = take.phase == .stopping
+        updateTraining(take, "Dictation canceled.")
         take.phase = .canceled
         take.task?.cancel()
         take.deadline?.cancel()
@@ -494,7 +555,13 @@ final class GlobalDictation: ObservableObject {
 
     private func fail(_ take: Take, _ message: String) {
         cancel()
+        updateTraining(take, message)
         notify(message, icon: "exclamationmark.circle")
+    }
+
+    private func updateTraining(_ take: Take, _ message: String) {
+        guard latestSpokenTake == take.id else { return }
+        trainingActivity = message
     }
 
     private func recording(_ title: String, icon: String) {
