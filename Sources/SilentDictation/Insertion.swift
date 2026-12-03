@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon
 
 struct EditorTarget {
     let pid: pid_t
@@ -61,6 +62,47 @@ enum InsertionResult: Equatable {
 
 @MainActor
 struct EditorInsertion {
+    // Send a standard paste to the current first responder, including editors
+    // that don't expose their text or selection through Accessibility.
+    static func insertIntoFocusedEditor(_ text: String) -> InsertionResult {
+        guard !text.isEmpty, AXIsProcessTrusted(), CGPreflightPostEventAccess(), !IsSecureEventInputEnabled(),
+              let app = NSWorkspace.shared.frontmostApplication,
+              let down = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: true),
+              let up = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: false)
+        else { return .unavailable }
+        if app.processIdentifier == getpid() {
+            let paste = #selector(NSText.paste(_:))
+            guard let responder = NSApp.target(forAction: paste),
+                  copy(text, to: .general),
+                  NSApp.sendAction(paste, to: responder, from: nil)
+            else { return .unavailable }
+            return .inserted
+        }
+        let application = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(application, 0.08)
+        if let field = focusedElement(application),
+           EditorTarget.attribute(field, kAXSubroleAttribute) as? String == kAXSecureTextFieldSubrole {
+            return .unavailable
+        }
+        let keys = PhysicalKeys.read()
+        guard !keys.fn, keys.modifiers == 0,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
+              !IsSecureEventInputEnabled()
+        else { return .unavailable }
+        guard copy(text, to: .general) else { return .unavailable }
+        down.flags = .maskCommand
+        up.flags = .maskCommand
+        down.postToPid(app.processIdentifier)
+        up.postToPid(app.processIdentifier)
+        return .inserted
+    }
+
+    private static func focusedElement(_ application: AXUIElement) -> AXUIElement? {
+        guard let value = EditorTarget.attribute(application, kAXFocusedUIElementAttribute),
+              CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return unsafeDowncast(value, to: AXUIElement.self)
+    }
+
     static func insert(_ text: String, at target: EditorTarget?) async -> InsertionResult {
         guard !text.isEmpty, let target, let current = EditorTarget.capture(), target.matches(current) else {
             return .unavailable
@@ -131,7 +173,11 @@ struct EditorInsertion {
     }
 
     static func copy(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        _ = copy(text, to: .general)
+    }
+
+    private static func copy(_ text: String, to board: NSPasteboard) -> Bool {
+        board.clearContents()
+        return board.setString(text, forType: .string)
     }
 }

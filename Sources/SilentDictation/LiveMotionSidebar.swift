@@ -17,7 +17,6 @@ struct LiveMotionSidebar: View {
         }
         .padding(15)
         .frame(width: 230)
-        .background(.white.opacity(0.025))
     }
 
     private func header(isLive: Bool) -> some View {
@@ -28,7 +27,7 @@ struct LiveMotionSidebar: View {
             if isLive, let rate = motion.rate {
                 Text(String(format: "%.1f Hz · Last %.0f seconds", rate, MotionFeed.displaySeconds))
                     .monospacedDigit()
-                    .foregroundStyle(.mint)
+                    .foregroundStyle(.secondary)
             } else {
                 Text(motion.rate == nil ? motion.title : "Waiting for fresh samples")
                     .foregroundStyle(.secondary)
@@ -43,14 +42,6 @@ private enum MotionAxis: String, CaseIterable {
     case x = "X"
     case y = "Y"
     case z = "Z"
-
-    var color: Color {
-        switch self {
-        case .x: return .mint
-        case .y: return .cyan
-        case .z: return .orange
-        }
-    }
 
     var stroke: StrokeStyle {
         switch self {
@@ -117,11 +108,11 @@ private struct MotionPlot: View {
                                 var line = Path()
                                 line.move(to: CGPoint(x: 1, y: size.height / 2))
                                 line.addLine(to: CGPoint(x: size.width - 1, y: size.height / 2))
-                                context.stroke(line, with: .color(axis.color), style: axis.stroke)
+                                context.stroke(line, with: .color(.primary), style: axis.stroke)
                             }
                             .frame(width: 14, height: 7)
                             .accessibilityHidden(true)
-                            Text(axis.rawValue).foregroundStyle(axis.color)
+                            Text(axis.rawValue)
                         }
                         Text(samples.last.map { String(format: "%.3f", kind.value($0, on: axis)) } ?? "—")
                             .monospacedDigit()
@@ -134,7 +125,7 @@ private struct MotionPlot: View {
             .font(.caption2)
         }
         .padding(10)
-        .background(.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 9))
+        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 9))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(kind.title)
     }
@@ -171,7 +162,7 @@ private struct MotionPlot: View {
                         }
                         previous = sample.timestamp
                     }
-                    context.stroke(line, with: .color(axis.color), style: axis.stroke)
+                    context.stroke(line, with: .color(.primary), style: axis.stroke)
                 }
             }
             if !samples.isEmpty {

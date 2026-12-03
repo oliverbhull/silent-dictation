@@ -1,16 +1,14 @@
 import AppKit
 import SwiftUI
 
-private let mint = Color(red: 0.45, green: 0.90, blue: 0.77)
-private let panel = Color.white.opacity(0.055)
-private let cardBorder = Color.white.opacity(0.10)
+private let panel = Color.primary.opacity(0.045)
+private let cardBorder = Color.primary.opacity(0.12)
 
 @MainActor
 struct WorkspaceView: View {
     @ObservedObject var session: Session
     @ObservedObject var ownership: CaptureOwnership
-    @ObservedObject var dictation: GlobalDictation
-    @AppStorage("showLiveMotionSidebar") private var showLiveMotionSidebar = true
+    @AppStorage("showLiveMotionSidebar") private var showLiveMotionSidebar = false
     @State private var editing = false
     @State private var keyMonitor: Any?
 
@@ -18,10 +16,6 @@ struct WorkspaceView: View {
         VStack(spacing: 0) {
             header
             Divider()
-            if let setup = shortcutSetup {
-                shortcutNotice(setup)
-                Divider()
-            }
             HStack(spacing: 0) {
                 sidebar
                 Divider()
@@ -52,10 +46,7 @@ struct WorkspaceView: View {
             Divider()
             footer
         }
-        .background(Color(red: 0.065, green: 0.085, blue: 0.10))
-        .preferredColorScheme(.dark)
-        .tint(mint)
-        .frame(minWidth: showLiveMotionSidebar ? 935 : 790, minHeight: 575)
+        .frame(minWidth: showLiveMotionSidebar ? 850 : 620)
         .sheet(isPresented: $editing) {
             PhraseEditor(session: session, isPresented: $editing)
         }
@@ -92,68 +83,20 @@ struct WorkspaceView: View {
         return event
     }
 
-    private var shortcutSetup: String? {
-        switch dictation.readiness {
-        case .permission: return "Allow Input Monitoring to use Fn in other apps."
-        case .unavailable: return "The keyboard monitor is unavailable. Check Input Monitoring in Dictation Settings."
-        case .ready:
-            return dictation.chord == .unassigned ? "Choose a shortcut to use silent dictation outside this workspace." : nil
-        case .paused:
-            return dictation.paused ? "Global dictation shortcuts are paused." : nil
-        }
-    }
-
-    private func shortcutNotice(_ text: String) -> some View {
-        HStack(spacing: 12) {
-            Label(text, systemImage: "keyboard")
-                .font(.callout)
-            Spacer()
-            if dictation.readiness == .permission {
-                Button("Request Input Monitoring", action: dictation.requestInputMonitoring)
-            }
-            SettingsLink { Text("Dictation Settings…") }
-        }
-        .padding(.horizontal, 22)
-        .padding(.vertical, 10)
-    }
-
     private var header: some View {
-        HStack(spacing: 13) {
-            Image(systemName: "waveform")
-                .font(.system(size: 21, weight: .semibold))
-                .foregroundStyle(mint)
-                .frame(width: 42, height: 42)
-                .background(mint.opacity(0.12), in: RoundedRectangle(cornerRadius: 11))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Silent Dictation").font(.system(size: 20, weight: .semibold))
-                Text("AirPods motion lab").font(.caption).foregroundStyle(.secondary)
-            }
+        HStack(spacing: 12) {
+            Text("Training").font(.title2.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
             Spacer()
-            VStack(alignment: .trailing, spacing: 4) {
-                Label(session.motion.title, systemImage: session.motion.rate == nil ? "circle" : "waveform.path")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(session.motion.rate == nil ? Color.orange : mint)
-                    .monospacedDigit()
-                Text(session.motion.detail)
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Button { session.retryMotion() } label: {
-                Image(systemName: "arrow.clockwise")
-            }
-            .help("Retry AirPods motion")
-            .accessibilityLabel("Retry AirPods motion")
-            .disabled(session.isBusy)
-            Button {
-                showLiveMotionSidebar.toggle()
-            } label: {
-                Image(systemName: "sidebar.right")
-                    .foregroundStyle(showLiveMotionSidebar ? mint : Color.primary)
-            }
-            .help(showLiveMotionSidebar ? "Hide live motion" : "Show live motion")
-            .accessibilityLabel(showLiveMotionSidebar ? "Hide live motion" : "Show live motion")
+            Text(session.motion.title)
+                .font(.callout.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .help(session.motion.detail)
+            Button("Reconnect", action: session.retryMotion)
+                .help("Reconnect AirPods motion")
+                .disabled(session.isBusy)
         }
-        .padding(.horizontal, 22).padding(.vertical, 15)
+        .padding(.horizontal, 22).padding(.vertical, 14)
     }
 
     private var sidebar: some View {
@@ -166,9 +109,8 @@ struct WorkspaceView: View {
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 10).padding(.vertical, 9)
-                        .background(session.section == section ? mint.opacity(0.13) : .clear,
+                        .background(session.section == section ? Color.primary.opacity(0.1) : .clear,
                                     in: RoundedRectangle(cornerRadius: 8))
-                        .foregroundStyle(session.section == section ? mint : Color.primary)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -179,7 +121,7 @@ struct WorkspaceView: View {
                 Text("Phrases").font(.subheadline.weight(.semibold))
                 Spacer()
                 Button("Edit") { editing = true }
-                    .buttonStyle(.link)
+                    .buttonStyle(.borderless)
                     .disabled(session.isBusy || session.loadingError != nil)
             }
             .padding(.horizontal, 9)
@@ -313,11 +255,10 @@ struct WorkspaceView: View {
         }
         let mismatch = transcript.map { normalized($0) != normalized(take.label ?? "") } ?? false
         return VStack(alignment: .leading, spacing: 6) {
-            Text("Whistle transcript").font(.subheadline.weight(.semibold))
+            Text("Conomo transcript").font(.subheadline.weight(.semibold))
             Text(take.transcriptionError ?? transcript.flatMap { $0.isEmpty ? nil : $0 }
                  ?? (transcript == "" ? "No speech recognized" : "Transcribing locally…"))
                 .font(.callout)
-                .foregroundStyle(mismatch || take.transcriptionError != nil ? Color.orange : Color.primary)
                 .textSelection(.enabled)
             Text(mismatch ? "Check this take · Expected “\(take.label ?? "")”" : "Spoken label · \(take.label ?? "")")
                 .font(.caption).foregroundStyle(.secondary)
@@ -331,11 +272,11 @@ struct WorkspaceView: View {
                 Label(prompt.modeTitle, systemImage: prompt.usesMicrophone ? "mic" : "waveform.path")
                     .font(.caption.weight(.semibold))
                     .tracking(1.1)
-                    .foregroundStyle(mint)
+                    .foregroundStyle(.primary)
                 Spacer()
                 if session.recordingAt != nil {
                     Label("Recording", systemImage: "record.circle")
-                        .font(.caption.weight(.semibold)).foregroundStyle(.red)
+                        .font(.caption.weight(.semibold)).foregroundStyle(.primary)
                 } else if let slot = session.selectedPair, session.section == .collect {
                     Text("PAIR \(slot.index) OF \(Dataset.pairGoal)")
                         .font(.caption.weight(.medium)).foregroundStyle(.secondary).monospacedDigit()
@@ -348,7 +289,7 @@ struct WorkspaceView: View {
             Text(prompt.instruction).font(.callout).foregroundStyle(.secondary)
             if session.motion.rate == nil {
                 Text("Recording opens when AirPods motion is streaming.")
-                    .font(.caption).foregroundStyle(.orange)
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
         .card(padding: 20)
@@ -364,7 +305,6 @@ struct WorkspaceView: View {
                         Text(result.tentative == true ? "Best guess" : "Prediction")
                             .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                         Text(result.text).font(.title.weight(.semibold))
-                            .foregroundStyle(result.phraseID == nil || result.tentative == true ? Color.orange : mint)
                         if let alternative = result.alternative {
                             Text("Also possible · \(alternative)")
                                 .font(.callout).foregroundStyle(.secondary)
@@ -407,7 +347,7 @@ struct WorkspaceView: View {
                 Button(session.latestEvaluation == nil ? "Start shuffled round" : "Start another round") {
                     session.beginEvaluation()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.bordered)
                 .disabled(!session.canEvaluate || session.isBusy)
                 if !session.canEvaluate {
                     Text("Finish at least one pair for all six phrases and train to unlock evaluation.")
@@ -434,31 +374,29 @@ struct WorkspaceView: View {
                     Text("Space")
                         .font(.system(.caption, design: .monospaced).weight(.semibold))
                         .padding(.horizontal, 6).padding(.vertical, 3)
-                        .background(.black.opacity(0.13), in: RoundedRectangle(cornerRadius: 4))
+                        .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
                     Text(session.recordingAt == nil ? "Start recording" : "Stop recording")
                         .fontWeight(.semibold)
                 }
                 .padding(4)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(session.recordingAt == nil ? mint : .red)
-            .foregroundStyle(Color.black)
+            .buttonStyle(.bordered)
             .disabled(!session.canRecord)
             .accessibilityLabel(session.recordingAt == nil ? "Start recording (Space)" : "Stop recording (Space)")
 
             if let started = session.recordingAt {
                 TimelineView(.periodic(from: started, by: 0.1)) { tick in
                     Text(String(format: "%.1f s", max(0, tick.date.timeIntervalSince(started))))
-                        .monospacedDigit().font(.callout).foregroundStyle(.red)
+                        .monospacedDigit().font(.callout).foregroundStyle(.primary)
                 }
                 Text("Esc cancels").font(.caption).foregroundStyle(.secondary)
             } else if session.isRequestingMic {
                 Text("Waiting for microphone access…").font(.caption).foregroundStyle(.secondary)
             } else {
-                Text(session.whistleStatus)
-                    .font(.caption).foregroundStyle(session.whistleReady ? Color.secondary : .orange)
+                Text(session.conomoStatus)
+                    .font(.caption).foregroundStyle(.secondary)
                     .lineLimit(2)
-                    .help(session.whistleStatus)
+                    .help(session.conomoStatus)
             }
             Spacer(minLength: 8)
             Button {
@@ -490,7 +428,7 @@ private struct PhraseEditor: View {
             ForEach(phrases.indices, id: \.self) { index in
                 TextField("Phrase \(index + 1)", text: $phrases[index])
             }
-            if let error { Text(error).font(.callout).foregroundStyle(.orange) }
+            if let error { Text(error).font(.callout).foregroundStyle(.secondary) }
             HStack {
                 Spacer()
                 Button("Cancel") { isPresented = false }.keyboardShortcut(.cancelAction)
@@ -578,7 +516,7 @@ private struct EvaluationReport: View {
     private func column(_ title: String, score: Score) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title).font(.subheadline.weight(.semibold))
-            Text("\(score.phraseCorrect)/\(score.phraseTotal)").font(.system(size: 33, weight: .semibold)).foregroundStyle(mint)
+            Text("\(score.phraseCorrect)/\(score.phraseTotal)").font(.system(size: 33, weight: .semibold)).foregroundStyle(.primary)
             Text("Phrases correct").font(.caption).foregroundStyle(.secondary)
             Text("\(score.controlRejected)/\(score.controlTotal) controls rejected").font(.callout)
             Divider()

@@ -4,12 +4,13 @@ import AVFoundation
 @MainActor
 struct DictationServices {
     var canStartAudio: () -> Bool = { true }
-    var whistleAvailable: () -> Bool = { true }
+    var conomoAvailable: () -> Bool = { true }
     var microphoneStatus: () -> AVAuthorizationStatus
     var requestMicrophone: () async -> Bool
     var makeAudio: (URL, Double) -> any DictationAudio
-    var transcribe: (URL) async throws -> String
+    var transcribe: (URL, Bool) async throws -> DictationTranscript
     var captureTarget: () -> EditorTarget?
+    var insertSpoken: (String) -> InsertionResult
     var insert: (String, EditorTarget?) async -> InsertionResult
     var copy: (String) -> Void
     var motionStream: () -> MotionStream?
@@ -17,12 +18,13 @@ struct DictationServices {
 
     static func live(_ feed: MotionFeed) -> Self {
         .init(canStartAudio: { PhysicalKeys.read().fn },
-              whistleAvailable: { (try? WhistleRuntime.installed()) != nil },
+              conomoAvailable: { (try? ConomoRuntime.installed()) != nil },
               microphoneStatus: { AVCaptureDevice.authorizationStatus(for: .audio) },
               requestMicrophone: { await AVCaptureDevice.requestAccess(for: .audio) },
               makeAudio: { TimestampedMicrophone(url: $0, admitted: $1) },
-              transcribe: { try await transcribeDictation($0) },
+              transcribe: { try await transcribeDictation($0, timed: $1) },
               captureTarget: { EditorTarget.capture() },
+              insertSpoken: { EditorInsertion.insertIntoFocusedEditor($0) },
               insert: { await EditorInsertion.insert($0, at: $1) },
               copy: { EditorInsertion.copy($0) },
               motionStream: { feed.readyStream },
@@ -32,7 +34,7 @@ struct DictationServices {
 
 @MainActor
 final class GlobalDictation: ObservableObject {
-    enum Action { case insert, copy, save }
+    enum Action { case insert, copy }
     private enum Phase { case permission, starting, recording, stopping, decoding, delivering, canceled }
 
     private final class Take {
@@ -44,7 +46,6 @@ final class GlobalDictation: ObservableObject {
         let activation: UUID
         let consent: UUID?
         let stream: MotionStream?
-        let practice: String?
         var phase: Phase
         var firstPCM: Double?
         var audio: (any DictationAudio)?
@@ -53,7 +54,7 @@ final class GlobalDictation: ObservableObject {
         var deadline: Task<Void, Never>?
 
         init(id: UUID, mode: DictationMode, started: Double, target: EditorTarget?, activation: UUID,
-             consent: UUID?, stream: MotionStream?, practice: String?) {
+             consent: UUID?, stream: MotionStream?) {
             self.id = id
             self.mode = mode
             self.started = started
@@ -61,7 +62,6 @@ final class GlobalDictation: ObservableObject {
             self.activation = activation
             self.consent = consent
             self.stream = stream
-            self.practice = practice
             phase = mode == .silent ? .recording : .permission
         }
 
@@ -74,10 +74,8 @@ final class GlobalDictation: ObservableObject {
     @Published private(set) var motion: MotionState = .checking
     @Published private(set) var status = ""
     @Published private(set) var timings = ""
-    @Published private(set) var practiceText: String?
-    @Published private(set) var practiceArmed = false
     @Published private(set) var draft: DictationDraft?
-    @Published private(set) var whistle = ""
+    @Published private(set) var conomo = ""
     @Published private(set) var accessibility = false
     @Published private(set) var microphone = ""
     private let feed: MotionFeed
@@ -143,7 +141,7 @@ final class GlobalDictation: ObservableObject {
 
     func refreshPermissions() {
         accessibility = AXIsProcessTrusted()
-        whistle = services.whistleAvailable() ? "Local Whistle installed" : "Local Whistle unavailable"
+        conomo = services.conomoAvailable() ? "Local Conomo installed" : "Local Conomo unavailable"
         switch services.microphoneStatus() {
         case .authorized: microphone = "Microphone allowed"
         case .notDetermined: microphone = "Microphone asks on first Fn hold"
@@ -153,7 +151,7 @@ final class GlobalDictation: ObservableObject {
 
     var readinessDescription: String {
         if readiness != .ready { return readiness.rawValue }
-        if whistle == "Local Whistle unavailable" { return whistle }
+        if conomo == "Local Conomo unavailable" { return conomo }
         if !accessibility { return "Accessibility required for insertion" }
         return readiness.rawValue
     }
@@ -174,22 +172,10 @@ final class GlobalDictation: ObservableObject {
 
     func setLearning(_ value: Bool) {
         learning.setEnabled(value)
-        if !value {
-            practiceArmed = false
-            practiceText = nil
-            if let draft {
-                draft.teach = false
-                draft.canTeach = false
-            }
-        }
         updateMotionDemand()
     }
 
     func deleteLearning() {
-        practiceText = nil
-        practiceArmed = false
-        draft?.teach = false
-        draft?.canTeach = false
         learning.delete()
     }
 
@@ -203,13 +189,6 @@ final class GlobalDictation: ObservableObject {
         _ = AXIsProcessTrustedWithOptions(prompt)
         refreshPermissions()
     }
-
-    func armPractice() {
-        guard learning.enabled, chord != .unassigned, !paused, take == nil, practiceText != nil else { return }
-        practiceArmed = true
-    }
-
-    func disarmPractice() { practiceArmed = false }
 
     private func updateMotionDemand() {
         feed.setNeeded(.global, !sleeping && !paused && (learning.enabled || chord != .unassigned))
@@ -255,8 +234,8 @@ final class GlobalDictation: ObservableObject {
             guard mode == .spoken else { return }
             cancelDraft()
         }
-        if mode == .spoken && !services.whistleAvailable() {
-            notify("Local Whistle is unavailable. Check Dictation Settings.", icon: "exclamationmark.circle")
+        if mode == .spoken && !services.conomoAvailable() {
+            notify("Local Conomo is unavailable. Check Dictation Settings.", icon: "exclamationmark.circle")
             return
         }
         let consent = learning.ticket
@@ -266,16 +245,20 @@ final class GlobalDictation: ObservableObject {
             return
         }
         guard let id = ownership.acquire(.global) else { return }
-        let practice = mode == .silent && practiceArmed ? practiceText : nil
-        if mode == .silent { practiceArmed = false }
-        let take = Take(id: id, mode: mode, started: time, target: practice == nil ? services.captureTarget() : nil,
-                        activation: activation, consent: consent, stream: stream, practice: practice)
+        let target = mode == .silent ? services.captureTarget() : nil
+        let take = Take(id: id, mode: mode, started: time, target: target,
+                        activation: activation, consent: consent, stream: stream)
         self.take = take
+        let duration = mode == .spoken ? TimestampedMicrophone.maximumDuration : 12
         take.deadline = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(max(0, 12 - (hostSeconds() - time))))
+            try? await Task.sleep(for: .seconds(max(0, duration - (hostSeconds() - time))))
             guard !Task.isCancelled, let self, self.take?.id == id else { return }
-            self.cancel()
-            self.notify("Hold timed out. Release the shortcut and try again.", icon: "clock")
+            if let take = self.take, mode == .spoken, take.phase == .recording {
+                self.release(take, at: time + duration)
+            } else {
+                self.cancel()
+                self.notify("Hold timed out. Release the shortcut and try again.", icon: "clock")
+            }
         }
         if mode == .silent {
             recording("Silent recording", icon: "waveform.path")
@@ -314,7 +297,9 @@ final class GlobalDictation: ObservableObject {
                 guard let self, let take = self.take, take.id == id, take.phase == .starting else { return }
                 take.firstPCM = timestamp
                 take.phase = .recording
-                self.recording("Recording", icon: "mic.fill")
+                self.notificationID = UUID()
+                self.status = "Recording"
+                self.panels?.showWaveform { [weak audio] in audio?.inputLevel ?? 0 }
             }, failed: { [weak self] error in
                 guard let self, let take = self.take, take.id == id, take.phase == .starting else { return }
                 self.fail(take, error.localizedDescription)
@@ -355,21 +340,19 @@ final class GlobalDictation: ObservableObject {
             guard let self, let take = self.take, take.id == id else { return }
             let window = await Self.pair(take.stream, start: take.started, end: end, read: services.motionWindow)
             guard self.take?.id == id, take.phase == .decoding else { return }
-            guard let window, let trace = Trace(window.samples) else {
+            guard let window else {
                 fail(take, "Motion was interrupted or too short. Try another silent hold.")
                 return
             }
-            let practice = take.practice
             let model = learning.model
-            let suggestion = await Task.detached(priority: .userInitiated) { model?.suggest(trace) }.value
+            let suggestion = await Task.detached(priority: .userInitiated) {
+                model?.recognize(window).joined(separator: " ") ?? ""
+            }.value
             guard self.take?.id == id, take.phase == .decoding else { return }
-            let text = practice ?? suggestion ?? ""
-            let detail = practice != nil ? "Review the words you mouthed and save the example."
-                : (suggestion == nil ? "Type the words you mouthed." : "Review the words before inserting them.")
-            let draft = DictationDraft(id: id, title: practice == nil ? "Silent dictation" : "Silent practice",
-                                       text: text, detail: detail, practice: practice != nil, motion: window,
-                                       ticket: learning.permits(take.consent) ? take.consent : nil,
-                                       recordedAt: take.date, target: eligibleTarget(take), activation: take.activation)
+            let detail = suggestion.isEmpty ? "No words recognized. You can type what you mouthed."
+                : "Review the words before inserting them."
+            let draft = DictationDraft(id: id, title: "Silent dictation", text: suggestion, detail: detail,
+                                       target: eligibleTarget(take), activation: take.activation)
             timings = String(format: "Silent release to preview %.0f ms · no audio frames", (hostSeconds() - end) * 1_000)
             finish(take)
             show(draft)
@@ -388,34 +371,37 @@ final class GlobalDictation: ObservableObject {
             async let paired = Self.pair(stream, start: bounds.first, end: bounds.last, read: readMotion)
             guard let self, self.take?.id == id, take.phase == .decoding else { return }
             do {
-                let raw = try await transcribe(url)
+                let transcript = try await transcribe(url, stream != nil)
                 guard self.take?.id == id, take.phase == .decoding else { return }
-                let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !text.isEmpty else { fail(take, "Whistle returned an empty transcript."); return }
+                let text = transcript.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { fail(take, "Conomo returned an empty transcript."); return }
                 let elapsed = hostSeconds() - released
                 timings = String(format: "Fn to PCM %.0f ms · release to text %.0f ms",
                                  (bounds.first - take.started) * 1_000, elapsed * 1_000)
                 take.phase = .delivering
-                let outcome = await services.insert(text, eligibleTarget(take))
+                let outcome = services.insertSpoken(text)
                 guard self.take?.id == id, take.phase == .delivering else { return }
                 finish(take)
                 if outcome != .inserted {
-                    let detail = outcome == .unverified ? "Check the original field. Paste could not be verified."
-                        : "The original field could not be verified. Copy the transcript."
-                    show(DictationDraft(id: id, title: "Spoken dictation", text: text, detail: detail))
+                    show(DictationDraft(id: id, title: "Spoken dictation", text: text,
+                                        detail: "Automatic paste was unavailable. Copy the transcript to paste it yourself."))
                 }
                 let window = await paired
                 guard learning.permits(take.consent) else { return }
-                if let window, LearningExample.key(raw) != nil {
+                guard let window, !transcript.words.isEmpty else {
                     if self.take == nil {
-                        timings += String(format: " · motion delivery %.0f ms", window.deliveryDelay * 1_000)
+                        status = window == nil ? "No matching AirPods motion." : "Word timing unavailable."
                     }
-                    practiceText = text
-                    learning.record(id: id, date: take.date, text: raw, confidence: .provisional,
-                                    motion: window, ticket: take.consent)
-                } else if self.take == nil {
-                    status = window == nil ? "learning_motion_unpaired" : "learning_label_outside_pilot"
+                    return
                 }
+                if self.take == nil {
+                    timings += String(format: " · motion delivery %.0f ms", window.deliveryDelay * 1_000)
+                }
+                let date = take.date
+                let capture = await Task.detached(priority: .utility) {
+                    WordCapture.collect(id: id, date: date, window: window, words: transcript.words)
+                }.value
+                if let capture { learning.record(capture, ticket: take.consent) }
             } catch {
                 guard self.take?.id == id, take.phase == .decoding else { return }
                 fail(take, error.localizedDescription)
@@ -450,18 +436,10 @@ final class GlobalDictation: ObservableObject {
         let text = draft.text
         switch action {
         case .copy:
-            guard !draft.practice else { return }
             services.copy(text)
-            confirmed(draft, text: text)
-        case .save:
-            guard draft.practice, draft.teach, learning.permits(draft.ticket),
-                  LearningExample.key(text) != nil else {
-                draft.detail = "Enter a short phrase and enable learning to save this example."
-                return
-            }
-            confirmed(draft, text: text)
+            cancelDraft()
         case .insert:
-            guard draft.allowInsert, !draft.practice else { return }
+            guard draft.allowInsert else { return }
             draft.inserting = true
             inserting = true
             panels?.hidePreview()
@@ -474,7 +452,7 @@ final class GlobalDictation: ObservableObject {
                 guard self.draft?.id == draft.id else { return }
                 draft.inserting = false
                 if outcome == .inserted {
-                    confirmed(draft, text: text)
+                    cancelDraft()
                 } else {
                     draft.allowInsert = false
                     draft.detail = outcome == .unverified ? "Check the original field. Paste could not be verified."
@@ -485,14 +463,6 @@ final class GlobalDictation: ObservableObject {
         }
     }
 
-    private func confirmed(_ draft: DictationDraft, text: String) {
-        cancelDraft()
-        if draft.teach, let motion = draft.motion {
-            learning.record(id: draft.id, date: draft.recordedAt, text: text, confidence: .confirmed,
-                            motion: motion, ticket: draft.ticket)
-        }
-    }
-
     func cancelDraft() {
         draft = nil
         panels?.hidePreview()
@@ -500,7 +470,6 @@ final class GlobalDictation: ObservableObject {
 
     private func cancel() {
         cancelDraft()
-        practiceArmed = false
         panels?.hideIndicator()
         guard let take, take.phase != .canceled else { return }
         let wasStopping = take.phase == .stopping

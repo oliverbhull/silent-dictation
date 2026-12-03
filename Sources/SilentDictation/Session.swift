@@ -65,8 +65,8 @@ private struct Capture {
 final class Session: ObservableObject {
     @Published private(set) var dataset = Dataset()
     @Published private(set) var motion: MotionState = .checking
-    @Published private(set) var whistleStatus = "Checking local Whistle…"
-    @Published private(set) var whistleReady = false
+    @Published private(set) var conomoStatus = "Checking local Conomo…"
+    @Published private(set) var conomoReady = false
     @Published private(set) var model: ModelBundle?
     @Published private(set) var evaluationModel: ModelBundle?
     @Published private(set) var loadingError: String?
@@ -88,7 +88,7 @@ final class Session: ObservableObject {
     private var workspaceVisible = false
     private var capture: Capture?
     private var autoStop: Timer?
-    private var runtime: WhistleRuntime?
+    private var runtime: ConomoRuntime?
 
     init(store: DatasetStore = DatasetStore(), feed: MotionFeed = MotionFeed(),
          ownership: CaptureOwnership? = nil) {
@@ -122,7 +122,7 @@ final class Session: ObservableObject {
         feed.onSample = { [weak self] sample in self?.capture?.samples.append(sample) }
         feed.setNeeded(.workspace, true)
         motion = feed.state
-        if runtime == nil { checkWhistle() }
+        if runtime == nil { checkConomo() }
         if currentModel?.usesLegacyClassifier == true { train() }
     }
 
@@ -136,28 +136,28 @@ final class Session: ObservableObject {
 
     func displayMotion() -> [MotionSample] { feed.displaySamples() }
 
-    func checkWhistle() {
-        whistleStatus = "Checking local Whistle…"
+    func checkConomo() {
+        conomoStatus = "Checking local Conomo…"
         do {
-            let local = try WhistleRuntime.installed()
+            let local = try ConomoRuntime.installed()
             Task {
                 do {
                     try await Task.detached(priority: .userInitiated) { try local.check() }.value
                     runtime = local
-                    whistleReady = true
-                    whistleStatus = "Whistle ready · local"
+                    conomoReady = true
+                    conomoStatus = "Conomo ready · local"
                     for take in dataset.takes where take.kind == .spoken && take.supersededBy == nil &&
                         take.transcript == nil && take.transcriptionError == nil {
                         transcribe(take.id)
                     }
                 } catch {
-                    whistleReady = false
-                    whistleStatus = error.localizedDescription
+                    conomoReady = false
+                    conomoStatus = error.localizedDescription
                 }
             }
         } catch {
-            whistleReady = false
-            whistleStatus = error.localizedDescription
+            conomoReady = false
+            conomoStatus = error.localizedDescription
         }
     }
 
@@ -193,7 +193,7 @@ final class Session: ObservableObject {
     var canRecord: Bool {
         if recordingAt != nil { return true }
         guard let prompt, ownership.active == nil, !isBusy, loadingError == nil, motion.rate != nil else { return false }
-        return !prompt.usesMicrophone || whistleReady
+        return !prompt.usesMicrophone || conomoReady
     }
 
     var displayedSpoken: Take? {

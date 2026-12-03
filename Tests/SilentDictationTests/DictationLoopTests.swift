@@ -69,6 +69,23 @@ final class DictationLoopTests: XCTestCase {
         XCTAssertEqual(file.length, 2_400)
     }
 
+    func testTimestampedPCMEncodesPastThirtySeconds() throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 48_000))
+        buffer.frameLength = 48_000
+        buffer.floatChannelData?[0].update(repeating: 0.2, count: 48_000)
+        let chunks = (0..<46).map { TimestampedMicrophone.Chunk(first: Double($0), frames: buffer) }
+        let url = folder.appendingPathComponent("long.wav")
+
+        let bounds = try TimestampedMicrophone.encode(chunks, to: url, cutoff: 45.5, routeChanged: false)
+
+        XCTAssertTrue(bounds.continuous)
+        XCTAssertEqual(bounds.last, 45.5, accuracy: 0.0001)
+        XCTAssertEqual(try AVAudioFile(forReading: url).length, 728_000)
+    }
+
     @MainActor
     func testWorkspaceSpacePathUsesSharedOwnershipAndKeepsDatasetFormat() throws {
         let folder = try temporaryFolder()
@@ -159,11 +176,16 @@ final class DictationLoopTests: XCTestCase {
     }
 
     @MainActor
-    func testSpokenPairUsesRawASRAndSameUUIDAfterDuplicateAudioCompletion() async throws {
+    func testSpokenHoldStoresTimedWordsOnceWithoutChangingThePastedText() async throws {
         let rig = try Rig()
         defer { rig.clean() }
         rig.controller.setLearning(true)
         rig.raw = "  Ready to go.\n"
+        rig.timedWords = [
+            .init(word: "Ready", start: 0.04, end: 0.20, probability: 0.95),
+            .init(word: "to", start: 0.20, end: 0.28, probability: 0.40),
+            .init(word: "go.", start: 0.28, end: 0.42, probability: 0.95)
+        ]
         rig.insertion = .unavailable
         let keyDown = hostSeconds() - 0.5
         rig.down(.spoken, at: keyDown)
@@ -173,16 +195,17 @@ final class DictationLoopTests: XCTestCase {
         audio.duplicate = true
         audio.ready?(audio.bounds.first)
         rig.up(.spoken)
-        await waitUntil { rig.learning.count == 1 }
+        await waitUntil { rig.learning.count == 2 }
         XCTAssertEqual(rig.windows.first?.0, audio.bounds.first)
         XCTAssertEqual(rig.windows.first?.1, audio.bounds.last)
         XCTAssertEqual(rig.decodeCalls, 1)
+        XCTAssertEqual(rig.targetCaptures, 0)
         XCTAssertEqual(rig.inserted, ["Ready to go."])
         XCTAssertEqual(rig.controller.draft?.id, id)
-        let examples = try rig.store.loadExamples()
-        XCTAssertEqual(examples.map(\.id), [id])
-        XCTAssertEqual(examples.first?.rawText, rig.raw)
-        XCTAssertEqual(examples.first?.confidence, .provisional)
+        let captures = try rig.store.loadCaptures()
+        XCTAssertEqual(captures.map(\.id), [id])
+        XCTAssertEqual(captures.first?.words.map(\.word), ["ready", "go"])
+        XCTAssertEqual(rig.timedRequests, [true])
         XCTAssertFalse(FileManager.default.fileExists(atPath: audio.url.deletingLastPathComponent().path))
     }
 
@@ -205,7 +228,7 @@ final class DictationLoopTests: XCTestCase {
             XCTAssertEqual(rig.inserted, [rig.raw], interruption)
             XCTAssertEqual(rig.learning.count, 0, interruption)
             if interruption == "storage" {
-                await waitUntil { rig.learning.status == "learning_write_failed" }
+                await waitUntil { rig.learning.status == "Could not save word examples." }
             }
         }
     }
@@ -224,7 +247,7 @@ final class DictationLoopTests: XCTestCase {
         rig.controller.handle(.cancel, at: hostSeconds())
         rig.down(.silent, at: hostSeconds() - 0.5)
         let silent = rig.ownership.active
-        rig.decoder?.resume(returning: "Late text")
+        rig.decoder?.resume(returning: .init(text: "Late text", words: rig.timedWords))
         await Task.yield()
         XCTAssertEqual(rig.ownership.active, silent)
         XCTAssertTrue(rig.inserted.isEmpty)
@@ -236,12 +259,12 @@ final class DictationLoopTests: XCTestCase {
     }
 
     @MainActor
-    func testSilentReviewIsMicIndependentAndCommitsOnlyFinalText() async throws {
+    func testSilentReviewIsMicIndependentAndDoesNotAddTrainingLabels() async throws {
         let rig = try Rig()
         defer { rig.clean() }
         rig.controller.setLearning(true)
         rig.micStatus = .denied
-        rig.whistleAvailable = false
+        rig.conomoAvailable = false
         rig.down(.silent, at: hostSeconds() - 0.5)
         let id = rig.ownership.active
         rig.up(.silent)
@@ -258,8 +281,7 @@ final class DictationLoopTests: XCTestCase {
         rig.controller.confirmDraft(.insert)
         await waitUntil { rig.controller.draft == nil }
         XCTAssertEqual(rig.inserted, [draft.text])
-        XCTAssertEqual(try rig.store.loadExamples().first?.rawText, draft.text)
-        XCTAssertEqual(try rig.store.loadExamples().first?.confidence, .confirmed)
+        XCTAssertTrue(try rig.store.loadCaptures().isEmpty)
         XCTAssertEqual(rig.audioStarts, 0)
         XCTAssertEqual(rig.permissionCalls, 0)
         XCTAssertEqual(rig.decodeCalls, 0)
@@ -283,105 +305,101 @@ final class DictationLoopTests: XCTestCase {
         rig.controller.confirmDraft(.copy)
         XCTAssertEqual(rig.copied, ["Reviewed text"])
         XCTAssertEqual(rig.inserted, ["Reviewed text"])
-        XCTAssertEqual(rig.learning.count, 1)
+        XCTAssertEqual(rig.learning.count, 0)
         rig.down(.silent, at: hostSeconds() - 0.5)
         rig.up(.silent)
         await waitUntil { rig.controller.draft != nil }
         rig.controller.draft?.text = "Discard this"
         rig.controller.cancelDraft()
-        XCTAssertEqual(rig.learning.count, 1)
+        XCTAssertEqual(rig.learning.count, 0)
     }
 
     @MainActor
-    func testPracticeAndDeletionInvalidateFitAndKeepTrainingSeparate() async throws {
+    func testLearningAutomaticallyUpdatesModelAndSilentHoldUsesIt() async throws {
         let rig = try Rig()
         defer { rig.clean() }
         rig.controller.setLearning(true)
-        rig.controller.setChord(.controlOption)
-        rig.down(.spoken, at: hostSeconds() - 0.5)
-        rig.audio?.ready?(hostSeconds() - 0.45)
-        rig.up(.spoken)
-        await waitUntil { rig.learning.count == 1 }
-        rig.controller.armPractice()
-        rig.down(.silent, at: hostSeconds() - 0.5)
+        rig.raw = "Invoice"
+        rig.timedWords = [.init(word: "Invoice", start: 0.11, end: 0.43, probability: 0.95)]
+        rig.wordFixture = [(0.11, 0.43, 0)]
+        for count in 1...3 {
+            let start = hostSeconds() - 0.8
+            rig.down(.spoken, at: start)
+            let audio = try XCTUnwrap(rig.audio)
+            audio.bounds = AudioBounds(first: start, last: start + 0.68, continuous: true)
+            audio.ready?(start)
+            rig.up(.spoken)
+            await waitUntil { rig.learning.count == count }
+        }
+        await waitUntil { rig.learning.model?.wordCount == 1 }
+        XCTAssertEqual(rig.inserted, ["Invoice", "Invoice", "Invoice"])
+        XCTAssertEqual(try rig.store.loadCaptures().count, 3)
+        let reopened = PersonalLearning(workspace: DatasetStore(folder: rig.folder), defaults: rig.defaults)
+        XCTAssertEqual(reopened.model?.wordCount, 1)
+
+        rig.down(.silent, at: hostSeconds() - 0.65)
         rig.up(.silent)
         await waitUntil { rig.controller.draft != nil }
-        XCTAssertEqual(rig.controller.draft?.text, rig.raw)
-        rig.controller.draft?.text = "Correct reviewed label"
-        rig.controller.confirmDraft(.save)
-        XCTAssertEqual(rig.inserted, [rig.raw])
-        XCTAssertEqual(rig.learning.count, 2)
-        let ticket = rig.learning.ticket
-        rig.controller.deleteLearning()
-        rig.learning.record(id: UUID(), date: Date(), text: "Late practice", confidence: .confirmed,
-                            motion: exampleWindow(), ticket: ticket)
-        try await Task.sleep(for: .milliseconds(60))
-        XCTAssertEqual(rig.learning.count, 0)
-        XCTAssertNil(rig.learning.model)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: rig.store.folder.path))
+        XCTAssertEqual(rig.controller.draft?.text, "invoice")
+        XCTAssertEqual(rig.audioStarts, 3)
     }
 
     @MainActor
-    func testDeletionAndOptOutInvalidateInFlightModelPromotion() async throws {
+    func testDeletionAndOptOutInvalidatePendingTraining() async throws {
         for delete in [true, false] {
             let rig = try Rig()
             defer { rig.clean() }
             rig.controller.setLearning(true)
-            for (axis, text) in ["Ready now", "All clear"].enumerated() {
-                for confidence in [LabelConfidence.provisional, .confirmed] {
-                    rig.learning.record(id: UUID(), date: Date(), text: text, confidence: confidence,
-                                        motion: exampleWindow(axis: axis), ticket: rig.learning.ticket)
-                }
-            }
-            XCTAssertEqual(rig.learning.count, 4)
+            let oldConsent = rig.learning.ticket
+            for _ in 0..<3 { rig.learning.record(trainingCapture(), ticket: oldConsent) }
+            XCTAssertEqual(rig.learning.count, 2 * 3)
             if delete { rig.controller.deleteLearning() } else { rig.controller.setLearning(false) }
-            try await Task.sleep(for: .milliseconds(70))
+            rig.learning.record(trainingCapture(), ticket: oldConsent)
+            try await Task.sleep(for: .milliseconds(1150))
             XCTAssertNil(rig.learning.model)
-            XCTAssertEqual(rig.learning.count, delete ? 0 : 4)
-            XCTAssertFalse(FileManager.default.fileExists(atPath: rig.store.folder.appendingPathComponent("model.json").path))
+            XCTAssertEqual(rig.learning.count, delete ? 0 : 6)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: rig.store.folder.appendingPathComponent("word-model.json").path))
         }
     }
 
-    func testModelNeedsRepeatedConfirmedPhrasesAndEvaluationRejectsFalseAccepts() throws {
-        let labels = [("Ready now", 0), ("All clear", 1)]
-        var examples = [LearningExample]()
-        for (text, axis) in labels {
-            for confidence in [LabelConfidence.provisional, .confirmed] {
-                examples.append(LearningExample(id: UUID(), session: UUID(), recordedAt: Date(),
-                                                rawText: text, phraseKey: LearningExample.key(text)!,
-                                                confidence: confidence, motion: exampleWindow(axis: axis)))
-            }
-        }
-        XCTAssertNil(LearningModel.fit(Array(examples.dropLast()), generation: UUID(), controls: []))
-        let model = try XCTUnwrap(LearningModel.fit(examples, generation: UUID(), controls: []))
-        XCTAssertEqual(model.suggest(try XCTUnwrap(Trace(exampleWindow(axis: 0).samples))), "Ready now")
-        let intended = exampleWindow(axis: 0).samples
-        let rejected = exampleWindow(axis: 2).samples
-        XCTAssertTrue(FrozenLearningEvaluation(schema: 1, takes: [
-            .init(phrase: "Ready now", samples: intended), .init(phrase: nil, samples: rejected)
+    func testWordModelRejectsHeadMotionAndRecognizesNewWordOrder() throws {
+        let captures = (0..<3).map { _ in trainingCapture() }
+        XCTAssertNil(WordRecognizer.fit(Array(captures.dropLast())))
+        XCTAssertNil(WordRecognizer.fit([captures[0], captures[0], captures[0]]))
+        let model = try XCTUnwrap(WordRecognizer.fit(captures))
+        let spokenOrder = wordWindow([(0.12, 0.44, 0), (0.67, 1.07, 1)], end: 1.28)
+        let newOrder = wordWindow([(0.12, 0.52, 1), (0.72, 1.04, 0)], end: 1.28)
+        let movingHead = wordWindow([(0.12, 0.44, 0), (0.67, 1.07, 1)], end: 1.28, headMotion: 0...1.28)
+        let headDuringFirstWord = wordWindow([(0.12, 0.44, 0), (0.67, 1.07, 1)], end: 1.28,
+                                             headMotion: 0.10...0.43)
+        let background = wordWindow([], end: 1.28, headMotion: 0...1.28)
+        XCTAssertEqual(model.recognize(spokenOrder), ["ready", "invoice"])
+        XCTAssertEqual(model.recognize(newOrder), ["invoice", "ready"])
+        XCTAssertEqual(model.recognize(headDuringFirstWord), ["invoice"])
+        XCTAssertTrue(model.recognize(movingHead).isEmpty)
+        XCTAssertTrue(model.recognize(background).isEmpty)
+        XCTAssertTrue(FrozenWordEvaluation(schema: 1, takes: [
+            .init(words: ["invoice", "ready"], motion: newOrder), .init(words: [], motion: background)
         ]).admits(model, over: nil))
-        XCTAssertFalse(FrozenLearningEvaluation(schema: 1, takes: [
-            .init(phrase: "Ready now", samples: intended), .init(phrase: nil, samples: intended)
+        XCTAssertFalse(FrozenWordEvaluation(schema: 1, takes: [
+            .init(words: ["invoice", "ready"], motion: newOrder), .init(words: [], motion: spokenOrder)
         ]).admits(model, over: nil))
     }
 
-    func testLearningStoreKeepsImmutableEntriesPrivateAndExpiresAcrossLaunch() throws {
+    func testWordStoreKeepsImmutableEntriesPrivateAndExpiresAcrossLaunch() throws {
         let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let store = LearningStore(folder: folder.appendingPathComponent("Learning"))
-        let old = LearningExample(id: UUID(), session: UUID(), recordedAt: .distantPast,
-                                  rawText: "Old", phraseKey: "old", confidence: .confirmed, motion: exampleWindow())
-        let new = LearningExample(id: UUID(), session: UUID(), recordedAt: Date(),
-                                  rawText: "New", phraseKey: "new", confidence: .provisional, motion: exampleWindow())
+        let old = trainingCapture(date: .distantPast)
+        let new = trainingCapture()
         XCTAssertTrue(try store.save(old))
         XCTAssertTrue(try store.save(new))
         XCTAssertFalse(try store.save(new))
-        let path = store.folder.appendingPathComponent("examples/\(new.id.uuidString).json")
+        let path = store.folder.appendingPathComponent("word-captures/\(new.id.uuidString).json")
         XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: path.path)[.posixPermissions] as? Int, 0o600)
-        let reopened = LearningStore(folder: store.folder)
-        XCTAssertEqual(try reopened.loadExamples().map(\.id), [new.id])
-        try reopened.delete()
-        XCTAssertTrue(try reopened.loadExamples().isEmpty)
+        XCTAssertEqual(try store.loadCaptures().map(\.id), [new.id])
+        try store.delete()
+        XCTAssertTrue(try store.loadCaptures().isEmpty)
     }
 
     @MainActor
@@ -412,8 +430,39 @@ private func samples(axis: Int = 0) -> [MotionSample] {
 
 private func exampleWindow(stream: MotionStream = .init(generation: UUID(), side: 1),
                            axis: Int = 0, start: Double = 1, end: Double = 2) -> MotionWindow {
-    MotionWindow(stream: stream, samples: samples(axis: axis), observedHz: 50,
-                 deliveryDelay: 0.02, start: start, end: end)
+    let count = Int((end - start) * 50)
+    let aligned = (0...max(0, count)).map {
+        sampleAt(start + Double($0) / 50, value: sin(Double($0) / 3) * 0.09, axis: axis)
+    }
+    return MotionWindow(stream: stream, samples: aligned, observedHz: 50,
+                        deliveryDelay: 0.02, start: start, end: end)
+}
+
+private func wordWindow(_ words: [(start: Double, end: Double, axis: Int)], end: Double,
+                        start: Double = 0, headMotion: ClosedRange<Double>? = nil,
+                        stream: MotionStream = .init(generation: UUID(), side: 1)) -> MotionWindow {
+    let samples = (0...max(0, Int((end - start) * 50))).map { index -> MotionSample in
+        let offset = Double(index) / 50
+        let active = words.first { $0.start <= offset && offset <= $0.end }
+        let progress = active.map { (offset - $0.start) / ($0.end - $0.start) } ?? 0
+        let value = 0.18 * sin(progress * 4 * .pi) * sin(progress * .pi)
+        let turn = headMotion?.contains(offset) == true ? 0.8 : 0
+        let angle = headMotion.map { max(0, min(offset, $0.upperBound) - $0.lowerBound) * 0.8 } ?? 0
+        return MotionSample(timestamp: start + offset, rotationX: active?.axis == 0 ? value : 0,
+                            rotationY: active?.axis == 1 ? value : 0, rotationZ: turn,
+                            accelerationX: 0, accelerationY: 0, accelerationZ: 0,
+                            attitude: .init(x: 0, y: 0, z: sin(angle / 2), w: cos(angle / 2)))
+    }
+    return MotionWindow(stream: stream, samples: samples, observedHz: 50,
+                        deliveryDelay: 0.02, start: start, end: end)
+}
+
+private func trainingCapture(date: Date = Date()) -> WordCapture {
+    let window = wordWindow([(0.12, 0.44, 0), (0.67, 1.07, 1)], end: 1.28)
+    return WordCapture.collect(id: UUID(), date: date, window: window, words: [
+        .init(word: "Ready,", start: 0.12, end: 0.44, probability: 0.99),
+        .init(word: "invoice", start: 0.67, end: 1.07, probability: 0.99)
+    ])!
 }
 
 private final class FakeAudio: DictationAudio {
@@ -449,14 +498,18 @@ private final class Rig {
     var controller: GlobalDictation!
     var micStatus = AVAuthorizationStatus.authorized
     var permission: CheckedContinuation<Bool, Never>?
-    var decoder: CheckedContinuation<String, Never>?
+    var decoder: CheckedContinuation<DictationTranscript, Never>?
     var waitForDecoder = false
     var permissionCalls = 0
     var audioStarts = 0
     var decodeCalls = 0
+    var targetCaptures = 0
     var motionAvailable = true
-    var whistleAvailable = true
+    var conomoAvailable = true
     var raw = "Ready now"
+    var timedWords = [TimedWord(word: "Ready", start: 0.08, end: 0.26, probability: 0.95)]
+    var timedRequests = [Bool]()
+    var wordFixture: [(start: Double, end: Double, axis: Int)]?
     var audio: FakeAudio?
     var inserted = [String]()
     var copied = [String]()
@@ -469,7 +522,7 @@ private final class Rig {
         store = LearningStore(folder: folder.appendingPathComponent("Learning"))
         learning = PersonalLearning(workspace: DatasetStore(folder: folder), defaults: defaults)
         let services = DictationServices(
-            whistleAvailable: { [unowned self] in whistleAvailable },
+            conomoAvailable: { [unowned self] in conomoAvailable },
             microphoneStatus: { [unowned self] in micStatus },
             requestMicrophone: { [unowned self] in
                 permissionCalls += 1
@@ -481,21 +534,26 @@ private final class Rig {
                 audio = next
                 return next
             },
-            transcribe: { [unowned self] _ in
+            transcribe: { [unowned self] _, timed in
                 decodeCalls += 1
+                timedRequests.append(timed)
                 if waitForDecoder { return await withCheckedContinuation { decoder = $0 } }
-                return raw
+                return .init(text: raw, words: timed ? timedWords : [])
             },
-            captureTarget: {
+            captureTarget: { [unowned self] in
+                targetCaptures += 1
                 let field = AXUIElementCreateApplication(getpid())
                 return EditorTarget(pid: getpid(), window: field, field: field, range: CFRange())
             },
+            insertSpoken: { [unowned self] text in inserted.append(text); return insertion },
             insert: { [unowned self] text, _ in inserted.append(text); return insertion },
             copy: { [unowned self] in copied.append($0) },
             motionStream: { [unowned self] in motionAvailable ? stream : nil },
             motionWindow: { [unowned self] stream, start, end in
                 windows.append((start, end))
-                return motionAvailable ? exampleWindow(stream: stream, start: start, end: end) : nil
+                guard motionAvailable else { return nil }
+                if let wordFixture { return wordWindow(wordFixture, end: end, start: start, stream: stream) }
+                return exampleWindow(stream: stream, start: start, end: end)
             })
         controller = GlobalDictation(feed: MotionFeed(manager: nil), ownership: ownership, learning: learning,
                                      defaults: defaults, services: services, presentPanels: false)

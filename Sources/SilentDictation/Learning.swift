@@ -1,177 +1,121 @@
 import Foundation
 
-enum LabelConfidence: String, Codable {
-    case provisional, confirmed
-}
-
-struct LearningExample: Codable {
-    static let version = 1
-    var schema = Self.version
-    let id: UUID
-    let session: UUID
-    let recordedAt: Date
-    let rawText: String
-    let phraseKey: String
-    let confidence: LabelConfidence
-    let motion: MotionWindow
-
-    static func key(_ text: String) -> String? {
-        let words = text.split(whereSeparator: \.isWhitespace)
-        guard !words.isEmpty, words.count <= 8, text.count <= 100 else { return nil }
-        let key = words.joined(separator: " ")
-            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
-            .trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines))
-        return key.isEmpty ? nil : key
-    }
-}
-
-struct LearningModel: Codable {
-    static let version = 1
-    var schema = Self.version
-    let generation: UUID
-    let datasetIDs: [UUID]
-    let labels: [UUID: String]
-    let classifier: MotionClassifier
-
-    func suggest(_ trace: Trace) -> String? {
-        guard let match = classifier.match(trace), !match.tentative else { return nil }
-        return labels[match.label]
-    }
-
-    static func fit(_ examples: [LearningExample], generation: UUID, controls: [Example]) -> Self? {
-        let groups = Dictionary(grouping: examples, by: \.phraseKey)
-            .values.filter { $0.count >= 2 && $0.contains { $0.confidence == .confirmed } }
-            .sorted { ($0.last?.recordedAt ?? .distantPast) > ($1.last?.recordedAt ?? .distantPast) }
-        var labels = [UUID: String]()
-        var templates = controls
-        for group in groups.prefix(24) {
-            guard let confirmed = group.last(where: { $0.confidence == .confirmed }) else { continue }
-            let id = confirmed.id
-            let ordered = group.reversed().sorted { lhs, rhs in
-                if lhs.confidence != rhs.confidence { return lhs.confidence == .confirmed }
-                return lhs.recordedAt > rhs.recordedAt
-            }
-            var accepted = [(Trace, LabelConfidence)]()
-            for example in ordered {
-                guard let trace = Trace(example.motion.samples),
-                      !accepted.contains(where: { $0.1 == example.confidence && $0.0.distance(to: trace) < 0.025 })
-                else { continue }
-                accepted.append((trace, example.confidence))
-                if accepted.count == 6 { break }
-            }
-            guard !accepted.isEmpty else { continue }
-            labels[id] = confirmed.rawText
-            templates += accepted.enumerated().map { index, template in
-                Example(label: id, pairIndex: index, kind: template.1 == .confirmed ? .silent : .spoken,
-                        trace: template.0)
-            }
-        }
-        guard labels.count >= 2 else { return nil }
-        return Self(generation: generation, datasetIDs: examples.map(\.id), labels: labels,
-                    classifier: MotionClassifier(templates))
-    }
-}
-
-// Copied into Learning/frozen-evaluation.json by the experimenter. It never supplies training rows.
-struct FrozenLearningEvaluation: Codable {
+/// Optional developer-owned silent validation. Its motion is used exclusively to score candidates.
+struct FrozenWordEvaluation: Codable {
     struct Take: Codable {
-        let phrase: String?
-        let samples: [MotionSample]
+        let words: [String]
+        let motion: MotionWindow
     }
+
     let schema: Int
     let takes: [Take]
 
-    func admits(_ candidate: LearningModel, over current: LearningModel?) -> Bool {
-        guard schema == 1, takes.contains(where: { $0.phrase == nil }),
-              takes.contains(where: { $0.phrase != nil }) else { return false }
-        func score(_ model: LearningModel?) -> (correct: Int, falseAccepts: Int) {
-            var correct = 0
-            var falseAccepts = 0
-            for take in takes {
-                guard let trace = Trace(take.samples), let result = model?.suggest(trace) else { continue }
-                if LearningExample.key(result) == take.phrase.flatMap(LearningExample.key) { correct += 1 }
-                else { falseAccepts += 1 }
+    func admits(_ candidate: WordRecognizer, over current: WordRecognizer?) -> Bool {
+        func score(_ recognizer: WordRecognizer?) -> (errors: Int, falseWords: Int) {
+            takes.reduce(into: (0, 0)) { total, take in
+                let expected = take.words.compactMap(WordCapture.normalized)
+                let actual = recognizer?.recognize(take.motion) ?? []
+                if expected.isEmpty {
+                    total.1 += actual.count
+                } else {
+                    total.0 += Self.editDistance(expected, actual)
+                }
             }
-            return (correct, falseAccepts)
         }
-        let baseline = score(current)
         let next = score(candidate)
-        return next.correct > baseline.correct && next.falseAccepts <= baseline.falseAccepts
+        let prior = score(current)
+        return next.falseWords <= prior.falseWords
+            && (current == nil ? next.errors < prior.errors : next.errors <= prior.errors)
+    }
+
+    private static func editDistance(_ expected: [String], _ actual: [String]) -> Int {
+        var previous = Array(0...actual.count)
+        for (row, word) in expected.enumerated() {
+            var current = [row + 1]
+            for (column, prediction) in actual.enumerated() {
+                current.append(min(previous[column + 1] + 1, current[column] + 1,
+                                   previous[column] + (word == prediction ? 0 : 1)))
+            }
+            previous = current
+        }
+        return previous[actual.count]
     }
 }
 
 struct LearningStore {
     let folder: URL
-    static let limit = 240
+    static let maxCaptures = 600
     static let lifetime: TimeInterval = 90 * 24 * 60 * 60
     private let files = FileManager.default
 
-    private var entries: URL { folder.appendingPathComponent("examples", isDirectory: true) }
-    private var model: URL { folder.appendingPathComponent("model.json") }
-    private var rollback: URL { folder.appendingPathComponent("previous-model.json") }
+    private var captures: URL { folder.appendingPathComponent("word-captures", isDirectory: true) }
+    private var model: URL { folder.appendingPathComponent("word-model.json") }
 
-    func loadExamples(now: Date = Date()) throws -> [LearningExample] {
-        guard files.fileExists(atPath: entries.path) else { return [] }
-        let paths = try files.contentsOfDirectory(at: entries, includingPropertiesForKeys: nil)
-        let decoded = try paths.filter { $0.pathExtension == "json" }.compactMap { path -> (LearningExample, URL)? in
-            let entry = try JSONDecoder().decode(LearningExample.self, from: Data(contentsOf: path))
-            guard entry.schema == LearningExample.version else {
-                throw PrototypeError.message("Learning examples use an unsupported format.")
-            }
-            if now.timeIntervalSince(entry.recordedAt) > Self.lifetime {
-                try files.removeItem(at: path)
-                return nil
-            }
-            return (entry, path)
-        }.sorted {
-            if $0.0.recordedAt == $1.0.recordedAt { return $0.0.id.uuidString < $1.0.id.uuidString }
-            return $0.0.recordedAt < $1.0.recordedAt
-        }
-        for (_, path) in decoded.dropLast(Self.limit) { try files.removeItem(at: path) }
-        return decoded.suffix(Self.limit).map { $0.0 }
+    func loadCaptures(now: Date = Date()) throws -> [WordCapture] {
+        guard files.fileExists(atPath: captures.path) else { return [] }
+        let paths = try files.contentsOfDirectory(at: captures, includingPropertiesForKeys: nil)
+        let entries = try paths.compactMap { path -> WordCapture? in
+            guard UUID(uuidString: path.deletingPathExtension().lastPathComponent) != nil else { return nil }
+            let capture = try JSONDecoder().decode(WordCapture.self, from: Data(contentsOf: path))
+            return capture.id.uuidString == path.deletingPathExtension().lastPathComponent ? capture : nil
+        }.sorted { $0.date == $1.date ? $0.id.uuidString < $1.id.uuidString : $0.date < $1.date }
+        return try prune(entries, now: now)
     }
 
-    func save(_ example: LearningExample) throws -> Bool {
-        let path = entries.appendingPathComponent(example.id.uuidString + ".json")
+    func prune(_ entries: [WordCapture], now: Date = Date()) throws -> [WordCapture] {
+        let retained = Array(entries.filter { now.timeIntervalSince($0.date) <= Self.lifetime }.suffix(Self.maxCaptures))
+        let ids = Set(retained.map(\.id))
+        for entry in entries where !ids.contains(entry.id) {
+            let file = path(for: entry.id)
+            if files.fileExists(atPath: file.path) { try files.removeItem(at: file) }
+        }
+        return retained
+    }
+
+    func save(_ capture: WordCapture) throws -> Bool {
+        let path = path(for: capture.id)
         guard !files.fileExists(atPath: path.path) else { return false }
-        try prepare(entries)
-        try write(example, to: path)
+        try prepare(captures)
+        try write(capture, to: path)
         return true
     }
 
-    func loadModel(retained: Set<UUID>) -> LearningModel? {
-        for path in [model, rollback] {
-            if let data = try? Data(contentsOf: path),
-               let fit = try? JSONDecoder().decode(LearningModel.self, from: data),
-               fit.schema == LearningModel.version, Set(fit.datasetIDs).isSubset(of: retained) { return fit }
+    func loadModel(retained: Set<UUID>) throws -> WordRecognizer? {
+        guard files.fileExists(atPath: model.path) else { return nil }
+        let saved = try JSONDecoder().decode(WordRecognizer.self, from: Data(contentsOf: model))
+        guard saved.schema == WordRecognizer.version, !saved.trainedOn.isDisjoint(with: retained),
+              Date().timeIntervalSince(saved.oldestCapture) <= Self.lifetime else {
+            try files.removeItem(at: model)
+            return nil
         }
-        return nil
+        return saved
     }
 
-    func saveModel(_ fit: LearningModel, replacing previous: LearningModel?) throws {
+    func removeModel() throws {
+        if files.fileExists(atPath: model.path) { try files.removeItem(at: model) }
+    }
+
+    func saveModel(_ recognizer: WordRecognizer) throws {
         try prepare(folder)
-        if let previous { try write(previous, to: rollback) }
-        try write(fit, to: model)
+        try write(recognizer, to: model)
     }
 
-    func removeExpiredModels(retained: Set<UUID>) throws {
-        for path in [model, rollback] where files.fileExists(atPath: path.path) {
-            let fit = try? JSONDecoder().decode(LearningModel.self, from: Data(contentsOf: path))
-            if let fit, fit.schema == LearningModel.version, !Set(fit.datasetIDs).isSubset(of: retained) {
-                try files.removeItem(at: path)
-            }
-        }
-    }
-
-    func evaluation() throws -> FrozenLearningEvaluation? {
-        let path = folder.appendingPathComponent("frozen-evaluation.json")
+    func evaluation() throws -> FrozenWordEvaluation? {
+        let path = folder.appendingPathComponent("frozen-word-evaluation.json")
         guard files.fileExists(atPath: path.path) else { return nil }
-        return try JSONDecoder().decode(FrozenLearningEvaluation.self, from: Data(contentsOf: path))
+        let evaluation = try JSONDecoder().decode(FrozenWordEvaluation.self, from: Data(contentsOf: path))
+        guard evaluation.schema == 1, evaluation.takes.contains(where: { !$0.words.isEmpty }),
+              evaluation.takes.contains(where: { $0.words.isEmpty }) else {
+            throw PrototypeError.message("Silent word evaluation needs labeled speech and background takes.")
+        }
+        return evaluation
     }
 
     func delete() throws {
         if files.fileExists(atPath: folder.path) { try files.removeItem(at: folder) }
     }
+
+    private func path(for id: UUID) -> URL { captures.appendingPathComponent(id.uuidString + ".json") }
 
     private func prepare(_ directory: URL) throws {
         try files.createDirectory(at: folder, withIntermediateDirectories: true,
@@ -193,117 +137,112 @@ struct LearningStore {
 @MainActor
 final class PersonalLearning: ObservableObject {
     @Published private(set) var enabled: Bool
-    @Published private(set) var model: LearningModel?
+    @Published private(set) var model: WordRecognizer?
     @Published private(set) var count = 0
     @Published private(set) var status = ""
-    private(set) var consent = UUID()
-    private let session = UUID()
-    private var generation = UUID()
-    private var examples = [LearningExample]()
+    private var consent = UUID()
+    private var revision = UUID()
+    private var captures = [WordCapture]()
+    private var pendingFit: Task<Void, Never>?
     private var fitting = false
-    private var needsFit = false
     private let store: LearningStore
     private let defaults: UserDefaults
-    private let workspace: DatasetStore
 
     init(workspace: DatasetStore, defaults: UserDefaults = .standard) {
-        self.workspace = workspace
         self.defaults = defaults
         store = LearningStore(folder: workspace.folder.appendingPathComponent("Learning"))
         enabled = defaults.bool(forKey: "learnFromDictation")
         do {
-            try reload()
-            model = store.loadModel(retained: Set(examples.map(\.id)))
-            if enabled, model?.datasetIDs != examples.map(\.id), !examples.isEmpty { scheduleFit() }
-        } catch { status = "learning_load_failed" }
+            captures = try store.loadCaptures()
+            count = captures.reduce(0) { $0 + $1.words.count }
+            let retained = Set(captures.map(\.id))
+            model = try store.loadModel(retained: retained)
+            if enabled, model?.trainedOn != retained, !captures.isEmpty { scheduleFit() }
+        } catch {
+            status = "Could not load personal learning data."
+        }
     }
 
     func setEnabled(_ value: Bool) {
         guard value != enabled else { return }
         consent = UUID()
-        needsFit = false
         enabled = value
         defaults.set(value, forKey: "learnFromDictation")
-        if value { scheduleFit() }
+        pendingFit?.cancel()
+        if value, !captures.isEmpty { scheduleFit() }
     }
 
     var ticket: UUID? { enabled ? consent : nil }
     func permits(_ ticket: UUID?) -> Bool { enabled && ticket == consent }
 
-    func record(id: UUID, date: Date, text: String, confidence: LabelConfidence,
-                motion: MotionWindow, ticket: UUID?) {
-        guard permits(ticket), let key = LearningExample.key(text) else { return }
+    func record(_ capture: WordCapture, ticket: UUID?) {
+        guard permits(ticket) else { return }
         do {
-            let entry = LearningExample(id: id, session: session, recordedAt: date,
-                                        rawText: text, phraseKey: key, confidence: confidence, motion: motion)
-            guard try store.save(entry) else { return }
-            try reload()
-            generation = UUID()
-            status = "example_saved"
+            guard try store.save(capture) else { return }
+            captures.append(capture)
+            captures.sort { $0.date == $1.date ? $0.id.uuidString < $1.id.uuidString : $0.date < $1.date }
+            captures = try store.prune(captures)
+            count = captures.reduce(0) { $0 + $1.words.count }
+            if let model, Date().timeIntervalSince(model.oldestCapture) > LearningStore.lifetime {
+                self.model = nil
+                try store.removeModel()
+            }
+            revision = UUID()
+            status = "Word examples saved."
             scheduleFit()
         } catch {
-            generation = UUID()
-            status = "learning_write_failed"
+            status = "Could not save word examples."
         }
     }
 
     func delete() {
         consent = UUID()
-        generation = UUID()
-        needsFit = false
+        revision = UUID()
+        pendingFit?.cancel()
         model = nil
-        examples = []
+        captures = []
         count = 0
-        do { try store.delete(); status = "learning_deleted" }
-        catch { status = "learning_delete_failed" }
-    }
-
-    private func reload() throws {
-        examples = try store.loadExamples()
-        let retained = Set(examples.map(\.id))
-        if let model, !Set(model.datasetIDs).isSubset(of: retained) { self.model = nil }
-        count = examples.count
-        try store.removeExpiredModels(retained: retained)
+        do { try store.delete(); status = "Personal learning data deleted." }
+        catch { status = "Could not delete personal learning data." }
     }
 
     private func scheduleFit() {
-        needsFit = true
-        guard enabled, !fitting else { return }
-        needsFit = false
-        fitting = true
-        let examples = examples
-        let revision = generation
+        guard !fitting else { return }
+        pendingFit?.cancel()
+        let revision = revision
         let ticket = consent
+        let captures = captures
         let previous = model
-        let workspace = workspace
         let store = store
-        Task {
-            let result = await Task.detached(priority: .utility) {
+        pendingFit = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            guard let self, self.permits(ticket), self.revision == revision else { return }
+            self.fitting = true
+            let fit = await Task.detached(priority: .utility) {
                 Result {
-                    let controls = ((try? workspace.load())?.trainingTakes ?? [])
-                        .filter { $0.kind == .trainingControl }
-                        .compactMap { take -> Example? in
-                            guard let samples = try? workspace.readMotion(take.id), let trace = Trace(samples) else { return nil }
-                            return Example(label: nil, pairIndex: nil, kind: .trainingControl, trace: trace, control: take.control)
-                        }
-                    guard let fit = LearningModel.fit(examples, generation: revision, controls: controls) else { return nil as LearningModel? }
-                    if let evaluation = try store.evaluation(), !evaluation.admits(fit, over: previous) {
-                        throw PrototypeError.message("candidate_held_for_evaluation")
+                    guard let next = WordRecognizer.fit(captures) else { return nil as WordRecognizer? }
+                    if let evaluation = try store.evaluation(), !evaluation.admits(next, over: previous) {
+                        throw PrototypeError.message("Kept the previous model after silent evaluation.")
                     }
-                    return fit
+                    return next
                 }
             }.value
-            fitting = false
-            if permits(ticket), revision == generation {
-                do {
-                    if let fit = try result.get() {
-                        try store.saveModel(fit, replacing: model)
-                        model = fit
-                        status = "model_ready"
-                    } else { status = "enrolling" }
-                } catch { status = (error as? PrototypeError)?.localizedDescription ?? "model_fit_failed" }
+            self.fitting = false
+            guard self.permits(ticket), self.revision == revision else {
+                if self.enabled, !self.captures.isEmpty { self.scheduleFit() }
+                return
             }
-            if needsFit { scheduleFit() }
+            do {
+                if let next = try fit.get() {
+                    try store.saveModel(next)
+                    self.model = next
+                    self.status = "Word model updated."
+                } else {
+                    self.status = "Learning words from repeated dictation."
+                }
+            } catch {
+                self.status = error.localizedDescription
+            }
         }
     }
 }

@@ -1,6 +1,13 @@
 import CoreMotion
 import Foundation
 
+struct MotionAttitude: Codable {
+    let x: Double
+    let y: Double
+    let z: Double
+    let w: Double
+}
+
 struct MotionSample: Codable {
     let timestamp: Double
     let rotationX: Double
@@ -9,6 +16,7 @@ struct MotionSample: Codable {
     let accelerationX: Double
     let accelerationY: Double
     let accelerationZ: Double
+    var attitude: MotionAttitude? = nil
     var values: [Double] {
         [rotationX, rotationY, rotationZ, accelerationX, accelerationY, accelerationZ]
     }
@@ -35,13 +43,14 @@ struct MotionWindow: Codable {
 
     static func validated(stream: MotionStream, samples: [MotionSample], start: Double, end: Double,
                           deliveryDelay: Double) -> Self? {
-        guard start.isFinite, end.isFinite, (0.35...12.1).contains(end - start),
+        guard start.isFinite, end.isFinite, (0.12...12.1).contains(end - start),
               abs(deliveryDelay) <= 0.25,
               let before = samples.last(where: { $0.timestamp <= start }),
               let after = samples.first(where: { $0.timestamp >= end }),
               start - before.timestamp <= 0.1, after.timestamp - end <= 0.1 else { return nil }
         let window = samples.filter { $0.timestamp >= start && $0.timestamp <= end }
-        guard let rate = MotionSample.rate(window), rate >= 15, Trace(window) != nil,
+        guard window.count >= 5, let rate = MotionSample.rate(window), rate >= 15,
+              zip(window, window.dropFirst()).allSatisfy({ $0.timestamp < $1.timestamp }),
               zip(window, window.dropFirst()).allSatisfy({ $1.timestamp - $0.timestamp <= 0.15 }) else { return nil }
         return Self(stream: stream, samples: window, observedHz: rate, deliveryDelay: deliveryDelay,
                     start: start, end: end)
@@ -258,9 +267,11 @@ final class MotionFeed: NSObject, CMHeadphoneMotionManagerDelegate {
         guard let motion else { return }
         let rotation = motion.rotationRate
         let acceleration = motion.userAcceleration
+        let attitude = motion.attitude.quaternion
         let sample = MotionSample(timestamp: motion.timestamp, rotationX: rotation.x, rotationY: rotation.y,
                                   rotationZ: rotation.z, accelerationX: acceleration.x,
-                                  accelerationY: acceleration.y, accelerationZ: acceleration.z)
+                                  accelerationY: acceleration.y, accelerationZ: acceleration.z,
+                                  attitude: MotionAttitude(x: attitude.x, y: attitude.y, z: attitude.z, w: attitude.w))
         ingest(sample, location: motion.sensorLocation.rawValue, now: hostSeconds())
     }
 

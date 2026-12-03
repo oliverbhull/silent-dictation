@@ -1,5 +1,6 @@
 """Transcribe a 16 kHz local WAV with Memo Agent's installed Whistle runtime."""
 
+import inspect
 import json
 import os
 from pathlib import Path
@@ -13,5 +14,10 @@ if library.is_file():
 from cactus import Whistle
 
 model = Whistle(weights=sys.argv[1])
-result = model.transcribe(sys.argv[2]) if len(sys.argv) == 3 else {"ready": True}
+if len(sys.argv) >= 3:
+    timed = len(sys.argv) == 4 and sys.argv[3] == "--words"
+    options = {"word_timestamps": True} if timed and "word_timestamps" in inspect.signature(model.transcribe).parameters else {}
+    result = model.transcribe(sys.argv[2], **options)
+else:
+    result = {"ready": True}
 print(json.dumps(result, ensure_ascii=False), flush=True)
