@@ -1,41 +1,53 @@
 # Silent Dictation
 
-A standalone macOS 14+ app for local spoken dictation and experimental silent recognition of a personal vocabulary learned from ordinary dictation. The workspace and personal learning data live under `~/Library/Application Support/Silent Dictation/`.
+![Silent Dictation. Speak now. Mouth it later. Everyday dictation trains a personal silent vocabulary.](docs/images/silent-dictation-preview.png)
 
-## Run
+Silent Dictation is an experimental Mac app that **learns the words you say out loud so you can try mouthing them silently later**. Dictate into an email or note while wearing your AirPods. With learning enabled, the app pairs the words you say with motion from your AirPods and saves examples on your Mac. After it learns a word, you can try it silently and review the text before inserting it.
+
+| Dictate aloud | Learn as you go | Try it silently |
+| --- | --- | --- |
+| Hold **Fn**, speak, and release to paste into the active text field. | Repeat a word across separate holds and watch your vocabulary grow. | Hold your silent shortcut and mouth a learned word. The app listens to AirPods motion with the microphone off. |
+
+## Try your first word
+
+The preview uses **AirPods that provide motion data** and the local speech engine from [Open Memo 0.9.1](https://github.com/oliverbhull/open-memo/releases/tag/v0.9.1). For that setup, use an Apple silicon Mac with macOS 15 or later. Install Open Memo in **Applications** and finish downloading its speech model. Building also requires the Swift toolchain from Xcode or the Command Line Tools.
+
+From the Silent Dictation source directory, run:
 
 ```sh
 ./scripts/build.sh
 open "dist/Silent Dictation.app"
 ```
 
-The build uses the Mac’s Developer ID Application identity when exactly one is available. Set `SILENT_DICTATION_SIGNING_IDENTITY` to select a specific identity. Ad hoc builds can require new macOS privacy grants after each rebuild.
+1. Open the **Dictation** tab to see **Try silent dictation**. Wear and connect your AirPods, turn on **Learn from my dictation**, and choose a silent shortcut.
+2. Click the practice field. Hold **Fn**, say **hello**, then release. Repeat in at least three separate holds with the same AirPods. The walkthrough shows when examples are saved and when a word is available to try.
+3. Hold your silent shortcut, mouth the learned word, then release. Review the suggestion and choose **Insert** or **Copy**.
 
-## Global dictation
+Allow **Input Monitoring** for global shortcuts, **Accessibility** for pasting, **Microphone** for spoken dictation, and **Motion & Fitness** for AirPods motion. If motion samples stop, select your AirPods as the Mac’s sound output or use **Reconnect AirPods**.
 
-Open **Settings** in the app or choose **Dictation Settings** from the menu-bar waveform. Allow **Input Monitoring** for the shortcuts and **Accessibility** for insertion under Privacy & Security. If either list shows Silent Dictation as enabled while the app reports that it needs permission, remove that entry and use **+** to add the app bundle you launched. Quit and reopen the app if macOS asks. The first spoken hold requests microphone access. The app uses the system-selected input from Sound settings.
+Silent recognition is an experiment with a personal vocabulary. Progress depends on usable word timings and consistent AirPods motion across recordings. Try short spoken holds and keep your head still. The review window can be empty when the app has no confident match.
 
-- **Spoken.** Focus a text field, hold **Fn**, wait for the recording indicator, speak, and release. The app pastes the local Conomo transcript into the field that has keyboard focus when transcription finishes. The transcript stays on the clipboard. If automatic paste is unavailable, the app opens a copyable preview. Use **Test dictation** to try the shortcut in the app. This works without AirPods or Motion & Fitness permission.
-- **Silent.** Choose a modifier-only chord in Settings. The default is unassigned. Wear your AirPods, connect them, and grant **Motion & Fitness** access. Hold the chord while mouthing words you normally dictate, then release. Review or edit the suggestion and choose **Insert**, **Copy**, or **Cancel**. An empty editor means the model has yet to learn the words or found no confident match. Escape discards the take. A new Fn hold dismisses the silent review and starts spoken dictation. Silent capture and review use no microphone.
-- **Pause.** The menu-bar entry works with the workspace window closed. Pause shortcuts before using Open Memo’s Fn shortcut. If Fn also opens Emoji & Symbols, switches input sources, or starts a macOS action, check the Globe key setting under System Settings → Keyboard.
+## Using the shortcuts in other apps
 
-For reviewed silent dictation, **Insert** requires the original app, window, editable field, and selection. If you switch targets, use the preview’s **Copy** action. A paste whose completion could not be verified keeps the reviewed text in the preview.
+- **Spoken dictation** works without AirPods. Click where you want the text, hold **Fn**, wait for the recording indicator, speak, and release. The transcript pastes into the focused field when transcription finishes. If paste is unavailable, the app shows a copyable preview.
+- **Silent dictation** shows an editable suggestion. Inserting it requires the original app, window, field, and selection. Use **Copy** after changing targets. **Escape** cancels the silent take or review.
+- The menu-bar waveform keeps shortcuts accessible when the workspace is closed. Pause Open Memo’s Fn shortcut if it conflicts. For macOS actions triggered by Fn, check **System Settings → Keyboard**.
 
-## Personal learning
+If a permission appears enabled but the app still asks for it, remove the old entry from **Privacy & Security**, add the app bundle you launched, and reopen it. The build uses a Developer ID Application identity when exactly one is available. Set `SILENT_DICTATION_SIGNING_IDENTITY` to choose an identity. Ad hoc builds can need fresh permission grants after rebuilding.
 
-Turn on **Learn from my dictation** in Settings and use Fn with AirPods as usual. Automatic enrollment requires word timestamps and confidence. Conomo’s worker currently returns text only, so new spoken holds do not add word examples. Existing learned examples remain available for silent dictation.
+## Your training data
 
-After three separate usable holds contain the same word on the same AirPods sensor side, the background trainer can enroll it. In silent mode the app looks for confident words in overlapping motion windows and reconstructs their order. **Learned words** in Settings shows the current vocabulary. Recognition across real spoken and silently mouthed speech is experimental.
+Learning is opt-in. Transcription, training, and silent recognition run locally. Word labels and motion features live in the private `Learning/` folder under `~/Library/Application Support/Silent Dictation/`. A word can be enrolled after at least three separate usable holds on the same AirPods sensor side. The app retains up to 600 recent captures for 90 days and deletes temporary spoken-dictation audio after processing.
 
-Word labels and motion features stay under the private `Learning/` folder. The app retains up to 600 recent captures for 90 days and deletes the temporary microphone WAV when it has the transcript and timestamps. Turning learning off stops collection and background fitting while preserving the learned model for silent use. **Delete learning data** removes personal captures and models, including files from the older phrase learner. The Workspace’s recordings remain available in **Local recordings**.
+Turning learning off stops collection and background training. Previously learned words stay available for silent use. **Delete learning data** in Settings removes personal learning examples and models. The advanced Training workspace stores its own recordings under **Local recordings**.
 
-## Training
+## Advanced motion training
 
 Wear your AirPods and select them as sound output if samples do not arrive. The workspace shows the observed sample rate and enables its recording controls after it receives live motion. Grant Motion & Fitness access for the workspace and microphone access for the spoken reference takes.
 
 Turn on **Show live motion in Training** in Settings to see the last three seconds of rotation rate and user acceleration on the X, Y, and Z axes. The plots update whenever motion is streaming, including between takes. Settings also lets you choose **System**, **Light**, or **Dark** appearance.
 
-## Collect, train, and evaluate
+### Collect, train, and evaluate
 
 - Press **Space** to start and **Space** again to stop. **Esc** cancels the current take. Say the phrase once, then mouth the same phrase silently on the next take. The app advances after completing the pair.
 - The six phrases are editable. Each starts with five pair slots. Changing a phrase gives that phrase a fresh set of slots and retains the earlier recordings in the archive. Review a completed pair from the sidebar or **Review last pair** and choose **Redo spoken** or **Redo silent**.
@@ -47,7 +59,7 @@ Recordings include the original Core Motion timestamps and rotation rate (rad/s)
 
 ## Local Conomo
 
-Silent Dictation uses the local speech worker bundled in `/Applications/Memo.app` and the corresponding model from Memo’s downloaded assets or full installer. To use another installation, set `SILENT_DICTATION_CONOMO_WORKER` and `SILENT_DICTATION_CONOMO_MODEL_DIR` when launching.
+Silent Dictation uses the local Conomo worker in `/Applications/Memo.app` and the matching model from Open Memo’s downloaded assets. To use another compatible installation, set `SILENT_DICTATION_CONOMO_WORKER` and `SILENT_DICTATION_CONOMO_MODEL_DIR` when launching. Learning needs timed word transcripts from the local runtime.
 
 ```sh
 swift test -c release
